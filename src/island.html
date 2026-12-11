@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+  <title>Atoll</title>
+  <link rel="stylesheet" href="island.css">
+</head>
+<body>
+  <div id="island" class="island compact">
+    <div class="layer bg-layer"></div>
+    <div class="layer music-layer"></div>
+
+    <!-- ═════ Компактний вигляд ═════ -->
+    <div class="view v-compact">
+      <div class="c-left">
+        <div class="c-call hidden">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2c.3-.3.7-.4 1-.2 1.1.4 2.3.6 3.6.6.6 0 1 .4 1 1V20c0 .6-.4 1-1 1A17 17 0 0 1 3 4c0-.6.4-1 1-1h3.5c.6 0 1 .4 1 1 0 1.3.2 2.5.6 3.6.1.3 0 .7-.2 1z"/></svg>
+          <span class="c-call-t">00:00</span>
+        </div>
+        <div class="c-media hidden">
+          <img class="c-cover" alt="">
+          <div class="eq"><i></i><i></i><i></i><i></i></div>
+        </div>
+        <div class="c-weather">
+          <span class="c-wicon">⛅</span><span class="c-temp">--°</span>
+        </div>
+      </div>
+      <div class="c-right">
+        <span class="c-bell hidden">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M12 22a2.5 2.5 0 0 0 2.4-2h-4.8a2.5 2.5 0 0 0 2.4 2zm7-6V11a7 7 0 0 0-5.5-6.8V3.5a1.5 1.5 0 0 0-3 0v.7A7 7 0 0 0 5 11v5l-2 2v1h18v-1z"/></svg>
+          <span class="c-bell-n">0</span>
+        </span>
+        <span class="c-time">--:--</span>
+        <span class="lang-badge c-lang">--</span>
+      </div>
+    </div>
+
+    <!-- ═════ Сповіщення (мова / новий трек) ═════ -->
+    <div class="view v-toast">
+      <div class="t-lang">
+        <svg class="t-globe" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8">
+          <circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.8 3 2.8 15 0 18M12 3c-2.8 3-2.8 15 0 18"/>
+        </svg>
+        <span class="t-code">UA</span>
+        <span class="t-name">Українська</span>
+      </div>
+      <div class="t-track">
+        <img class="t-cover" alt="">
+        <div class="t-text">
+          <div class="t-title"></div>
+          <div class="t-artist"></div>
+        </div>
+        <div class="eq"><i></i><i></i><i></i><i></i></div>
+      </div>
+      <div class="t-notif" id="tNotif">
+        <div class="tn-icon"><img alt=""><span class="tn-letter"></span></div>
+        <div class="tn-text">
+          <div class="tn-head"><span class="tn-app"></span><span class="tn-time">щойно</span></div>
+          <div class="tn-title"></div>
+          <div class="tn-body"></div>
+        </div>
+        <span class="tn-more hidden"></span>
+      </div>
+    </div>
+
+    <!-- ═════ Вхідний дзвінок ═════ -->
+    <div class="view v-call" id="vCall">
+      <div class="call-main">
+        <div class="call-ava"><div class="ni-icon round"><img alt=""><span class="ni-letter"></span></div></div>
+        <div class="call-text">
+          <div class="call-kind">Telegram · вхідний дзвінок</div>
+          <div class="call-name"></div>
+        </div>
+        <div class="call-btns">
+          <button class="cbtn cmsg" id="cMsg" title="Відхилити й написати">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>
+          </button>
+          <button class="cbtn cdecline" id="cDecline" title="Відхилити">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M12 9c-1.6 0-3.1.3-4.6.7v3.1c0 .4-.2.7-.6.9-1 .5-1.9 1.1-2.7 1.8-.2.2-.4.3-.7.3s-.5-.1-.7-.3L.3 13.2A1 1 0 0 1 0 12.5c0-.3.1-.5.3-.7A16.9 16.9 0 0 1 12 7c4.5 0 8.6 1.8 11.7 4.8.2.2.3.4.3.7s-.1.5-.3.7l-2.4 2.4c-.2.2-.4.3-.7.3s-.5-.1-.7-.3c-.8-.7-1.7-1.3-2.7-1.8a1 1 0 0 1-.6-.9V9.7C15.1 9.3 13.6 9 12 9z"/></svg>
+          </button>
+          <button class="cbtn canswer" id="cAnswer" title="Відповісти в Telegram">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2c.3-.3.7-.4 1-.2 1.1.4 2.3.6 3.6.6.6 0 1 .4 1 1V20c0 .6-.4 1-1 1A17 17 0 0 1 3 4c0-.6.4-1 1-1h3.5c.6 0 1 .4 1 1 0 1.3.2 2.5.6 3.6.1.3 0 .7-.2 1z"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="call-quick hidden" id="cQuick">
+        <button data-q="Не можу говорити, напишу пізніше" title="«Не можу говорити, напишу пізніше»">Не можу говорити</button>
+        <button data-q="Передзвоню пізніше" title="«Передзвоню пізніше»">Передзвоню</button>
+        <button data-q="Напишіть, будь ласка" title="«Напишіть, будь ласка»">Напишіть</button>
+        <button class="cq-back" id="cQBack">✕</button>
+      </div>
+    </div>
+
+    <!-- ═════ Розгорнутий вигляд ═════ -->
+    <div class="view v-expanded">
+     <div class="pane pane-home">
+      <div class="e-call">
+        <div class="ni-icon round"><img alt=""><span class="ni-letter"></span></div>
+        <div class="e-call-text">
+          <div class="e-call-status">Дзвінок у Telegram</div>
+          <div class="e-call-name"></div>
+          <div class="e-call-timer">00:00</div>
+        </div>
+        <button class="cbtn copen" id="eCallOpen" title="Відкрити Telegram">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>
+        </button>
+        <button class="cbtn cdecline small" id="eCallEnd" title="Завершити">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M12 9c-1.6 0-3.1.3-4.6.7v3.1c0 .4-.2.7-.6.9-1 .5-1.9 1.1-2.7 1.8-.2.2-.4.3-.7.3s-.5-.1-.7-.3L.3 13.2A1 1 0 0 1 0 12.5c0-.3.1-.5.3-.7A16.9 16.9 0 0 1 12 7c4.5 0 8.6 1.8 11.7 4.8.2.2.3.4.3.7s-.1.5-.3.7l-2.4 2.4c-.2.2-.4.3-.7.3s-.5-.1-.7-.3c-.8-.7-1.7-1.3-2.7-1.8a1 1 0 0 1-.6-.9V9.7C15.1 9.3 13.6 9 12 9z"/></svg>
+        </button>
+      </div>
+      <div class="e-media">
+        <div class="e-cover-wrap">
+          <img class="e-cover" alt="">
+          <div class="e-cover-ph">♪</div>
+        </div>
+        <div class="e-info">
+          <div class="e-title">Нічого не грає</div>
+          <div class="e-artist"></div>
+          <div class="e-app"><span class="e-appname"></span><span class="mood-chip hidden"></span></div>
+          <div class="e-progress">
+            <span class="e-pos">0:00</span>
+            <div class="bar"><div class="fill"></div></div>
+            <span class="e-dur">0:00</span>
+          </div>
+        </div>
+        <div class="e-controls">
+          <button class="btn" data-cmd="prev" title="Попередній">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg>
+          </button>
+          <button class="btn play" data-cmd="toggle" title="Відтворення / пауза">
+            <svg class="i-play" viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+            <svg class="i-pause" viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>
+          </button>
+          <button class="btn" data-cmd="next" title="Наступний">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="e-sep"></div>
+
+      <div class="e-bottom">
+        <div class="e-weather">
+          <span class="e-wicon">⛅</span>
+          <div class="e-wtext">
+            <div class="e-temp">--°</div>
+            <div class="e-wdesc">Завантаження…</div>
+          </div>
+          <div class="e-wmore"></div>
+        </div>
+        <div class="e-clock">
+          <div class="e-time">--:--<span class="e-sec">:--</span></div>
+          <div class="e-date"></div>
+        </div>
+        <div class="e-side">
+          <span class="lang-badge e-lang" title="Поточна розкладка">--</span>
+          <div class="e-side-row">
+          <button class="btn gear bell-btn" id="bellBtn" title="Сповіщення">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/></svg>
+            <span class="bell-n hidden">0</span>
+          </button>
+          <button class="btn gear" id="gear" title="Налаштування">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8">
+              <circle cx="12" cy="12" r="3"/>
+              <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>
+            </svg>
+          </button>
+          </div>
+        </div>
+      </div>
+     </div>
+
+     <!-- Історія сповіщень -->
+     <div class="pane pane-notifs">
+      <div class="n-head">
+        <button class="btn n-back" id="nBack" title="Назад">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
+        </button>
+        <div class="n-title">Сповіщення <span class="n-count"></span></div>
+        <button class="n-clear" id="nClear">Очистити все</button>
+      </div>
+      <div class="n-access hidden" id="nAccess"></div>
+      <div class="n-tg hidden" id="nTg">
+        <div class="n-tg-text" data-i18n-html="tgBanner">
+          <b>Telegram показує сповіщення у своїх вікнах</b>, тому острівець їх не бачить.
+          У Telegram: Налаштування → Сповіщення → увімкніть <b>системні сповіщення Windows</b>.
+        </div>
+        <div class="n-tg-btns">
+          <button id="nTgOpen">Відкрити налаштування Telegram</button>
+          <button id="nTgHide">Сховати</button>
+        </div>
+      </div>
+      <div class="n-list" id="nList"></div>
+     </div>
+    </div>
+  </div>
+
+  <script src="i18n-data.js"></script>
+  <script src="i18n.js"></script>
+  <script src="themes.js"></script>
+  <script src="island.js"></script>
+</body>
+</html>

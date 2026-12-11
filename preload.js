@@ -1,0 +1,59 @@
+'use strict';
+const { contextBridge, ipcRenderer } = require('electron');
+
+const CHANNELS = [
+  'state:media', 'state:lang', 'state:weather', 'state:platform', 'state:theme',
+  'island:hover', 'settings:changed', 'notif:new', 'notif:history', 'notif:icon', 'tg:state', 'call:state', 'state:tuning', 'update:state'
+];
+
+contextBridge.exposeInMainWorld('myland', {
+  on(channel, cb) {
+    if (!CHANNELS.includes(channel)) return;
+    ipcRenderer.on(channel, (_e, data) => cb(data));
+  },
+  ready: () => ipcRenderer.send('island:ready'),
+  setMouse: inside => ipcRenderer.send('island:mouse', !!inside),
+  input: () => ipcRenderer.send('island:input'),
+  setRect: r => ipcRenderer.send('island:rect', { w: r.w, h: r.h }),
+  mediaCmd: cmd => ipcRenderer.send('media:cmd', cmd),
+  openSettings: () => ipcRenderer.send('settings:open'),
+  identify: () => ipcRenderer.send('display:identify'),
+  getSettings: () => ipcRenderer.invoke('settings:get'),
+  setSettings: patch => ipcRenderer.invoke('settings:set', patch),
+  searchCity: q => ipcRenderer.invoke('weather:search', q),
+
+  // сповіщення
+  getNotifs: () => ipcRenderer.invoke('notif:get'),
+  notifOpen: key => ipcRenderer.send('notif:open', key),
+  notifDelete: key => ipcRenderer.send('notif:delete', key),
+  notifClear: () => ipcRenderer.send('notif:clear'),
+  notifReadAll: () => ipcRenderer.send('notif:read-all'),
+  notifMute: appKey => ipcRenderer.send('notif:mute', appKey),
+  notifCheckAccess: () => ipcRenderer.invoke('notif:check-access'),
+  tgOpen: target => ipcRenderer.send('tg:open', target),
+
+  // прямий міст із Telegram
+  tgGetState: () => ipcRenderer.invoke('tg:get-state'),
+  tgConnect: creds => ipcRenderer.send('tg:connect', creds || null),
+  tgAuthInput: (step, value) => ipcRenderer.send('tg:auth-input', { step, value }),
+  tgCancel: () => ipcRenderer.send('tg:cancel'),
+  tgLogout: () => ipcRenderer.send('tg:logout'),
+  tgForget: () => ipcRenderer.send('tg:forget'),
+  tgOpenMyTelegram: () => ipcRenderer.send('tg:open-mytg'),
+  tgReply: (key, text) => ipcRenderer.invoke('tg:reply', { key, text }),
+  tgMarkRead: key => ipcRenderer.invoke('tg:mark-read', key),
+  setFocus: on => ipcRenderer.send('island:focus', !!on),
+  callDecline: id => ipcRenderer.invoke('call:decline', id),
+  callMessage: (id, text) => ipcRenderer.invoke('call:message', { id, text }),
+  callAnswer: () => ipcRenderer.send('call:answer'),
+
+  // про програму / оновлення
+  appInfo: () => ipcRenderer.invoke('app:info'),
+  updateCheck: () => ipcRenderer.invoke('update:check'),
+  updateInstall: () => ipcRenderer.send('update:install'),
+  openData: () => ipcRenderer.send('app:open-data'),
+  openLog: () => ipcRenderer.send('app:open-log'),
+  openUrl: url => ipcRenderer.send('app:open-url', url),
+  resetSettings: () => ipcRenderer.invoke('app:reset'),
+  openWinSettings: page => ipcRenderer.send('open:winsettings', page)
+});

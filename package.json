@@ -1,0 +1,85 @@
+{
+  "name": "atoll",
+  "productName": "Atoll",
+  "version": "1.0.0",
+  "description": "Atoll — динамічний острів для Windows: музика, погода, сповіщення, Telegram",
+  "main": "main.js",
+  "author": "Володя",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win",
+    "release": "electron-builder --win --publish always",
+    "dist:nowine": "node build/build-no-wine.js"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8",
+    "resedit": "^2.0.3"
+  },
+  "build": {
+    "appId": "ua.atoll.app",
+    "productName": "Atoll",
+    "copyright": "© 2026 Володя",
+    "files": [
+      "main.js",
+      "preload.js",
+      "tg.js",
+      "updater.js",
+      "src/**/*",
+      "native/**/*",
+      "assets/**/*"
+    ],
+    "asarUnpack": [
+      "native/**/*"
+    ],
+    "npmRebuild": false,
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.ico",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "installerHeaderIcon": "assets/icon.ico",
+      "installerSidebar": "assets/installerSidebar.bmp",
+      "uninstallerSidebar": "assets/installerSidebar.bmp",
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Atoll",
+      "artifactName": "Atoll-Setup-${version}.${ext}",
+      "multiLanguageInstaller": true,
+      "installerLanguages": [
+        "uk_UA",
+        "ru_RU",
+        "en_US"
+      ],
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "codmlifer",
+        "repo": "Atoll",
+        "releaseType": "release"
+      }
+    ],
+    "afterPack": "build/afterPack.js"
+  },
+  "dependencies": {
+    "telegram": "^2.26.22",
+    "electron-updater": "^6.3.9"
+  }
+}
