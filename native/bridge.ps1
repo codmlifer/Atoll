@@ -85,24 +85,71 @@ function Get-Cover($props) {
     try { return Read-StreamRef $props.Thumbnail 3000 } catch { return $null }
 }
 
-# Зображення з RandomAccessStreamReference -> base64 (обкладинки, значки програм)
+# Зображення з RandomAccessStreamReference -> base64 (обкладинки)
+# Основний спосіб — DataReader (рідний для WinRT); запасний — AsStreamForRead.
+# Причину невдачі зберігаємо в $script:imgErr, щоб вона потрапила в лог.
+$script:imgErr = ''
+try { $null = [Windows.Storage.Streams.DataReader, Windows.Storage.Streams, ContentType = WindowsRuntime] } catch {}
+try { $null = [Windows.Storage.Streams.IInputStream, Windows.Storage.Streams, ContentType = WindowsRuntime] } catch {}
+try { $null = [Windows.Storage.Streams.IRandomAccessStream, Windows.Storage.Streams, ContentType = WindowsRuntime] } catch {}
 function Read-StreamRef($ref, $timeout) {
+    $script:imgErr = ''
+    if (-not $ref) { $script:imgErr = 'no thumbnail'; return $null }
+    $prevStale = $script:stale   # повільне зображення — не привід перезапускати міст
+    $stream = $null
     try {
-        if (-not $ref) { return $null }
-        $prevStale = $script:stale   # повільне зображення — не привід перезапускати міст
         $stream = Await ($ref.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType]) $timeout
-        $script:stale = $prevStale
-        if (-not $stream) { return $null }
-        $netStream = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($stream)
-        $ms = New-Object System.IO.MemoryStream
-        $netStream.CopyTo($ms)
-        $bytes = $ms.ToArray()
-        $mime = $stream.ContentType
-        $netStream.Dispose(); $ms.Dispose()
-        if ($bytes.Length -eq 0 -or $bytes.Length -gt 3MB) { return $null }
-        if (-not $mime) { $mime = 'image/jpeg' }
-        return @{ data = [Convert]::ToBase64String($bytes); mime = $mime }
-    } catch { return $null }
+    } catch { $script:imgErr = 'open: ' + $_.Exception.Message }
+    $script:stale = $prevStale
+    if (-not $stream) { if (-not $script:imgErr) { $script:imgErr = 'open: timeout' }; return $null }
+
+    $bytes = $null
+    $mime = ''
+    try { $mime = [string]$stream.ContentType } catch {}
+
+    # 1) DataReader
+    $size = 0; $loaded = $null
+    try {
+        $size = [uint32]$stream.Size
+        if ($size -gt 0 -and $size -lt 3MB) {
+            $inStream = $stream.GetInputStreamAt(0)
+            $reader = [Windows.Storage.Streams.DataReader]::new($inStream)
+            $loaded = Await ($reader.LoadAsync($size)) ([uint32]) $timeout
+            $script:stale = $prevStale
+            if ($loaded -gt 0) {
+                $buf = New-Object byte[] $loaded
+                $reader.ReadBytes($buf)
+                $bytes = $buf
+            }
+            try { $reader.Dispose() } catch {}
+        }
+        if (-not $bytes) { $script:imgErr = "datareader: size=$size loaded=$loaded" }
+    } catch { $script:imgErr = 'datareader: ' + $_.Exception.Message }
+
+    # 2) AsStreamForRead через рефлексію: PowerShell сам не може вибрати перевантаження для об'єкта WinRT
+    if (-not $bytes) {
+        foreach ($m in @(
+            @('AsStreamForRead', [Windows.Storage.Streams.IInputStream]),
+            @('AsStream', [Windows.Storage.Streams.IRandomAccessStream])
+        )) {
+            if ($bytes) { break }
+            try {
+                $mi = [System.IO.WindowsRuntimeStreamExtensions].GetMethod($m[0], [Type[]]@($m[1]))
+                $netStream = $mi.Invoke($null, @($stream))
+                $ms = New-Object System.IO.MemoryStream
+                $netStream.CopyTo($ms)
+                if ($ms.Length -gt 0) { $bytes = $ms.ToArray() }
+                $netStream.Dispose(); $ms.Dispose()
+            } catch { $script:imgErr = $script:imgErr + ' | ' + $m[0] + ': ' + $_.Exception.InnerException.Message + $_.Exception.Message }
+        }
+    }
+    try { $stream.Dispose() } catch {}
+
+    if (-not $bytes -or $bytes.Length -eq 0) { if (-not $script:imgErr) { $script:imgErr = 'empty' }; return $null }
+    if ($bytes.Length -gt 3MB) { $script:imgErr = 'too big'; return $null }
+    if (-not $mime) { $mime = 'image/jpeg' }
+    $script:imgErr = ''
+    return @{ data = [Convert]::ToBase64String($bytes); mime = $mime }
 }
 
 $script:coverKey = ''
@@ -139,14 +186,17 @@ function Get-Media {
         $script:coverKey = $key; $script:coverTries = 0; $script:coverDone = $false
     }
 
-    $coverChanged = $false; $cover = $null; $mime = $null
-    if (-not $script:coverDone -and $script:coverTries -lt 6) {
+    $coverChanged = $false; $cover = $null; $mime = $null; $coverErr = ''; $c = $null
+    if (-not $script:coverDone -and $script:coverTries -lt 8) {
         $script:coverTries++
         $c = Get-Cover $p
         if ($c) {
             $script:coverDone = $true; $coverChanged = $true
             $cover = $c.data; $mime = $c.mime
-        } elseif ($script:coverTries -eq 1) {
+        } else {
+            $coverErr = $script:imgErr
+        }
+        if (-not $c -and $script:coverTries -eq 1) {
             $coverChanged = $true   # стара обкладинка більше не актуальна
         }
     }
@@ -162,6 +212,9 @@ function Get-Media {
         duration = $dur
         updated = $upd
         genres = $genres
+        coverErr = $coverErr
+        coverDone = $script:coverDone
+        coverTries = $script:coverTries
         coverChanged = $coverChanged
         cover = $cover
         mime = $mime

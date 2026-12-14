@@ -17,7 +17,11 @@ let tab = 'home';             // вкладка розгорнутого виг�
 
 function currentSize(mode) {
   if (mode === 'call') return { w: 440, h: 84 };
-  if (mode === 'expanded') return tab === 'notifs' ? { w: 500, h: 400 } : { w: 500, h: 190 };
+  if (mode === 'expanded') {
+    if (tab === 'notifs') return { w: 500, h: 400 };
+    if (tab === 'apps') return { w: 500, h: appsHeight() };
+    return { w: 500, h: 190 };
+  }
   if (mode === 'toast') return toast === 'notif' ? { w: 410, h: 80 } : { w: 340, h: 54 };
   return { w: 250, h: 38 };
 }
@@ -28,6 +32,8 @@ function setMode() {
   island.classList.remove('compact', 'toast', 'expanded', 'call');
   island.classList.add(mode);
   island.classList.toggle('tab-notifs', tab === 'notifs');
+  island.classList.toggle('tab-apps', tab === 'apps');
+  if (tab === 'apps') island.style.setProperty('--apps-h', appsHeight() + 'px');
   island.dataset.toast = toast || '';
   myland.setRect(currentSize(mode));   // головний процес перевіряє курсор у межах цього прямокутника
 }
@@ -110,6 +116,9 @@ $$('[data-cmd]').forEach(b => b.addEventListener('click', e => {
 }));
 $('#gear').addEventListener('click', e => { e.stopPropagation(); myland.openSettings(); });
 $('#bellBtn').addEventListener('click', e => { e.stopPropagation(); setTab('notifs'); });
+$('#appsBtn').addEventListener('click', e => { e.stopPropagation(); setTab('apps'); });
+$('#aBack').addEventListener('click', e => { e.stopPropagation(); setTab('home'); });
+$('#aEdit').addEventListener('click', e => { e.stopPropagation(); myland.openSettings('launch'); });
 $('#nTgOpen').addEventListener('click', e => { e.stopPropagation(); myland.tgOpen('settings'); });
 $('#nTgHide').addEventListener('click', e => {
   e.stopPropagation();
@@ -851,6 +860,79 @@ $('#eCallEnd').addEventListener('click', e => {
   e.stopPropagation();
   if (!call) return;
   myland.callDecline(call.id);
+});
+
+// ───────── Обрані програми ─────────
+let favs = { items: [], icons: {} };
+let appsError = '';
+function appsHeight() {
+  const n = favs.items.length;
+  const rows = Math.max(1, Math.min(3, Math.ceil(n / 6)));
+  return n ? 66 + rows * 78 + (appsError ? 16 : 0) : 160;
+}
+function renderApps() {
+  const g = $('#aGrid');
+  g.innerHTML = '';
+  if (!favs.items.length) {
+    g.innerHTML = '<div class="a-empty"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.6" opacity=".5"><rect x="4" y="4" width="6" height="6" rx="1.6"/><rect x="14" y="4" width="6" height="6" rx="1.6"/><rect x="4" y="14" width="6" height="6" rx="1.6"/><path d="M17 14v6M14 17h6"/></svg><span></span><button></button></div>';
+    g.querySelector('span').textContent = t('Перетягніть сюди програму, ярлик або папку — або додайте зі списку в налаштуваннях');
+    const b = g.querySelector('button');
+    b.textContent = t('Додати програми');
+    b.addEventListener('click', e => { e.stopPropagation(); myland.openSettings('launch'); });
+    return;
+  }
+  for (const f of favs.items) {
+    const b = document.createElement('button');
+    b.className = 'a-tile';
+    b.title = f.name;
+    b.innerHTML = '<div class="a-ico"></div><div class="a-name"></div>';
+    const ico = b.querySelector('.a-ico');
+    const icon = favs.icons[f.id];
+    if (icon) { const im = document.createElement('img'); im.src = icon; im.alt = ''; ico.appendChild(im); }
+    else { ico.textContent = initials(f.name); ico.style.background = hashColor(f.id); }
+    b.querySelector('.a-name').textContent = f.name;
+    b.addEventListener('click', async e => {
+      e.stopPropagation();
+      b.classList.remove('launched'); void b.offsetWidth; b.classList.add('launched');
+      const r = await myland.favLaunch(f.id);
+      appsError = r && r.ok === false && r.error ? r.error : '';
+      if (appsError) { renderApps(); setMode(); setTimeout(() => { appsError = ''; renderApps(); setMode(); }, 4000); }
+    });
+    g.appendChild(b);
+  }
+  if (appsError) {
+    const er = document.createElement('div');
+    er.className = 'a-err';
+    er.textContent = appsError;
+    g.appendChild(er);
+  }
+}
+myland.on('fav:list', p => {
+  favs = p || { items: [], icons: {} };
+  renderApps();
+  if (tab === 'apps') setMode();
+});
+
+// Перетягування файлів на острівець → в обрані
+let dragDepth = 0;
+window.addEventListener('dragenter', e => {
+  if (!e.dataTransfer || ![...e.dataTransfer.types].includes('Files')) return;
+  dragDepth++;
+  island.classList.add('dragging');
+});
+window.addEventListener('dragover', e => { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'; });
+window.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; island.classList.remove('dragging'); } });
+window.addEventListener('drop', async e => {
+  e.preventDefault();
+  dragDepth = 0;
+  island.classList.remove('dragging');
+  const paths = [...(e.dataTransfer ? e.dataTransfer.files : [])].map(f => myland.pathForFile(f)).filter(Boolean);
+  if (!paths.length) return;
+  const r = await myland.favAddPaths(paths);
+  appsError = r && !r.ok && r.error ? r.error : '';
+  hovered = true;
+  setTab('apps');
+  if (appsError) setTimeout(() => { appsError = ''; renderApps(); setMode(); }, 4000);
 });
 
 myland.on('state:platform', p => {

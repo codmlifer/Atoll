@@ -500,3 +500,63 @@ html, body {
   color: var(--dim); font-size: 13px; gap: 8px;
 }
 .n-empty svg { opacity: .5; }
+
+/* ───────── Обрані програми ───────── */
+.pane-apps { display: none; flex: 1; min-height: 0; }
+.island.tab-apps .pane-home, .island.tab-apps .pane-notifs { display: none; }
+.island.tab-apps .pane-apps { display: flex; }
+.island.tab-apps .v-expanded { height: var(--apps-h, 160px); }
+.island.expanded.tab-apps { height: var(--apps-h, 160px); border-radius: 30px; }
+
+.a-grid {
+  flex: 1; min-height: 0; overflow-y: auto;
+  display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px;
+  align-content: start; margin: 0 -6px; padding: 0 2px;
+}
+.a-grid::-webkit-scrollbar { width: 6px; }
+.a-grid::-webkit-scrollbar-thumb { background: var(--faint); border-radius: 3px; }
+.a-tile {
+  display: flex; flex-direction: column; align-items: center; gap: 5px;
+  padding: 8px 2px 6px; border-radius: 14px; cursor: pointer;
+  border: 0; background: transparent; color: var(--fg); font: inherit;
+  transition: background .15s, transform .1s;
+}
+.a-tile:hover { background: var(--faint); }
+.a-tile:active { transform: scale(.94); }
+.a-tile.launched .a-ico { animation: launch .6s var(--smooth); }
+@keyframes launch { 0% { transform: scale(1); } 40% { transform: scale(.8); } 100% { transform: scale(1); } }
+.a-ico {
+  width: 40px; height: 40px; border-radius: 11px; overflow: hidden;
+  display: flex; align-items: center; justify-content: center;
+  font-weight: 700; font-size: 16px; color: #fff;
+}
+.a-ico img { width: 36px; height: 36px; object-fit: contain; }
+.a-name {
+  width: 100%; font-size: 11px; line-height: 1.25; text-align: center; color: var(--dim);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.a-tile:hover .a-name { color: var(--fg); }
+.a-empty {
+  grid-column: 1 / -1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 8px; color: var(--dim); font-size: 12.5px; text-align: center; padding: 14px 20px; line-height: 1.45;
+}
+.a-empty button {
+  border: 0; background: var(--faint); color: var(--fg); font: inherit; font-size: 12px;
+  padding: 6px 12px; border-radius: 9px; cursor: pointer;
+}
+.a-err { grid-column: 1 / -1; font-size: 11px; color: #f87171; text-align: center; }
+
+/* перетягування файлу на острівець */
+.drop-hint {
+  position: absolute; inset: 0; z-index: 5; border-radius: inherit;
+  display: none; align-items: center; justify-content: center; gap: 8px;
+  background: color-mix(in srgb, var(--accent) 22%, var(--bg));
+  border: 2px dashed var(--accent);
+  color: var(--fg); font-size: 13px; font-weight: 600; pointer-events: none;
+}
+.island.dragging .drop-hint { display: flex; }
+.island.compact.dragging .drop-hint span { display: none; }
+
+/* праворуч у розгорнутому вигляді — сітка 2×2: мова, програми / сповіщення, налаштування */
+.e-side { display: grid; grid-template-columns: 30px 30px; grid-auto-rows: 30px; gap: 2px; align-items: center; justify-items: center; }
+.e-side .e-side-row { display: contents; }

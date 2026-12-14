@@ -33,10 +33,13 @@ const DEFAULTS = {
   alwaysOnTop: true,
   offsetY: 6,
   autoStart: false,
+  favorites: [],            // обрані програми: { id, name, kind: 'path'|'app', target, iconFrom? }
+  runKeyMigrated: false,
   theme: 'classic',
   accent: null,             // null = колір акценту з теми
   opacity: 100,             // непрозорість фону острівця, %
   musicStyle: 'full',       // off | colors | full
+  coverOnline: true,        // шукати обкладинку в інтернеті, якщо плеєр її не передає
   uiLang: 'uk',             // uk | ru | en
   tuning: {                 // тонкі налаштування
     hoverDelay: 80,         // мс до розгортання при наведенні
@@ -146,13 +149,43 @@ function applyOnTop() {
   }
 }
 
-function applyAutoStart() {
-  const opts = { openAtLogin: !!settings.autoStart };
-  if (!app.isPackaged) {
-    opts.path = process.execPath;
-    opts.args = [path.resolve(app.getAppPath())];
+// ───── Автозавантаження ─────
+// У режимі розробки в автозапуск пишеться electron.exe з шляхом до проєкту, у встановленій версії — Atoll.exe.
+function loginOpts() {
+  return app.isPackaged ? {} : { path: process.execPath, args: [path.resolve(app.getAppPath())] };
+}
+function readAutoStart() {
+  if (!IS_WIN) return { enabled: !!settings.autoStart, effective: !!settings.autoStart, blocked: false };
+  try {
+    const st = app.getLoginItemSettings(loginOpts());
+    const effective = st.executableWillLaunchAtLogin !== undefined ? !!st.executableWillLaunchAtLogin : !!st.openAtLogin;
+    // запис є, але вимкнений у Диспетчері завдань / Параметрах → Програми → Автозавантаження
+    return { enabled: !!st.openAtLogin, effective, blocked: !!st.openAtLogin && !effective };
+  } catch (e) {
+    log('autostart: не вдалося прочитати стан:', e.message);
+    return { enabled: !!settings.autoStart, effective: !!settings.autoStart, blocked: false };
   }
-  try { app.setLoginItemSettings(opts); } catch (e) { console.error(e); }
+}
+function applyAutoStart() {
+  // enabled: true — заодно знімає заборону, поставлену в Диспетчері завдань
+  const opts = { ...loginOpts(), openAtLogin: !!settings.autoStart, enabled: !!settings.autoStart };
+  try { app.setLoginItemSettings(opts); } catch (e) { log('autostart:', e.message); }
+  const st = readAutoStart();
+  log('автозавантаження:', settings.autoStart ? 'увімкнено' : 'вимкнено', st.blocked ? '(заблоковано в Windows)' : '');
+}
+function syncAutoStart() {
+  // прибираємо старий запис часів MyLand (інший ID застосунку), щоб не було двох запусків
+  if (IS_WIN && !settings.runKeyMigrated) {
+    try { app.setLoginItemSettings({ ...loginOpts(), openAtLogin: false, name: 'ua.myland.island' }); } catch {}
+    settings.runKeyMigrated = true;
+    if (settings.autoStart) applyAutoStart();
+  }
+  // перемикач показує те, що насправді стоїть у Windows
+  const st = readAutoStart();
+  if (st.effective !== !!settings.autoStart && !st.blocked) {
+    settings.autoStart = st.effective;
+  }
+  saveSettings();
 }
 
 function createIsland() {
@@ -208,10 +241,12 @@ function recreateIsland(reason) {
   createIsland();   // після завантаження renderer надішле island:ready і отримає весь стан
 }
 
-function openSettings() {
+function openSettings(section) {
+  section = typeof section === 'string' && /^[a-z]+$/.test(section) ? section : '';
   if (settingsWin && !settingsWin.isDestroyed()) {
     settingsWin.show();
     settingsWin.focus();
+    if (section) settingsWin.webContents.send('settings:goto', section);
     return;
   }
   settingsWin = new BrowserWindow({
@@ -234,7 +269,7 @@ function openSettings() {
     }
   });
   settingsWin.setMenu(null);
-  settingsWin.loadFile(path.join(__dirname, 'src', 'settings.html'), { query: { lang: settings.uiLang } });
+  settingsWin.loadFile(path.join(__dirname, 'src', 'settings.html'), { query: { lang: settings.uiLang, section } });
   settingsWin.once('ready-to-show', () => settingsWin.show());
   settingsWin.on('closed', () => { settingsWin = null; });
 }
@@ -292,6 +327,12 @@ function buildTrayMenu() {
     { label: t('Мова'), submenu: langs },
     { label: t('Поверх усіх вікон'), type: 'checkbox', checked: !!settings.alwaysOnTop,
       click: m => updateSettings({ alwaysOnTop: m.checked }) },
+    { label: t('Запускати разом з Windows'), type: 'checkbox', checked: readAutoStart().effective,
+      click: m => updateSettings({ autoStart: m.checked }) },
+    ...(settings.favorites.length ? [{
+      label: t('Обрані програми'),
+      submenu: settings.favorites.map(f => ({ label: f.name, click: () => launchFavorite(f.id) }))
+    }] : []),
     { label: t('Монітор'), submenu: displays },
     { label: t('Показати номери моніторів'), click: identifyDisplays },
     { label: t('Оновити погоду'), click: () => scheduleWeather(0) },
@@ -318,12 +359,12 @@ function createTray() {
 
 // ───────────────────────── Оновлення налаштувань ─────────────────────────
 function settingsPayload() {
-  return { settings, displays: displayList(), currentDisplayId: targetDisplay().id, platform: process.platform };
+  return { settings, displays: displayList(), currentDisplayId: targetDisplay().id, platform: process.platform, autoStartInfo: readAutoStart(), packaged: app.isPackaged };
 }
 
 function updateSettings(patch) {
   const allowed = ['displayId', 'alwaysOnTop', 'offsetY', 'autoStart', 'city',
-    'theme', 'accent', 'opacity', 'musicStyle', 'notifications', 'uiLang', 'tuning'];
+    'theme', 'accent', 'opacity', 'musicStyle', 'notifications', 'uiLang', 'tuning', 'coverOnline'];
   const clean = {};
   for (const k of allowed) if (patch && k in patch) clean[k] = patch[k];
   if ('offsetY' in clean) clean.offsetY = Math.max(0, Math.min(80, Number(clean.offsetY) || 0));
@@ -344,6 +385,7 @@ function updateSettings(patch) {
     clean.notifications = n;
   }
   if ('uiLang' in clean && !I18N.LANGS.some(l => l.id === clean.uiLang)) delete clean.uiLang;
+  if ('coverOnline' in clean) clean.coverOnline = !!clean.coverOnline;
   if ('tuning' in clean) {
     const tn = { ...settings.tuning, ...(clean.tuning || {}) };
     const lim = (v, a, b, d) => Math.max(a, Math.min(b, Math.round(Number(v)) || d));
@@ -490,6 +532,42 @@ const busy = { lang: false, media: false, notifs: false };
 let lastLang = null;
 let media = { ok: false };
 let lastCover = null;
+let coverSource = null;      // 'player' | 'online'
+let coverLogKey = null;
+let onlineCoverKey = null;
+const onlineCovers = new Map();   // «виконавець|назва» -> data URL | null
+
+// Обкладинка з iTunes Search API (без ключа) — коли плеєр її не передає
+async function fetchOnlineCover(title, artist) {
+  const clean = x => String(x || '').replace(/\s*[\(\[].*?(remaster|live|version|edit|feat|mix)[^\)\]]*[\)\]]/gi, '').trim();
+  const t = clean(title), a = String(artist || '').split(/,|&| feat\.? | ft\.? /i)[0].trim();
+  const key = `${a}|${t}`.toLowerCase();
+  if (onlineCovers.has(key)) return onlineCovers.get(key);
+  onlineCovers.set(key, null);
+  try {
+    const term = encodeURIComponent(`${a} ${t}`.trim());
+    const res = await net.fetch(`https://itunes.apple.com/search?term=${term}&entity=song&limit=8`);
+    const j = await res.json();
+    const results = (j.results || []).filter(x => x.artworkUrl100);
+    const norm = x => String(x || '').toLowerCase();
+    const hit = results.find(x => norm(x.artistName).includes(norm(a)) && norm(x.trackName).includes(norm(t).slice(0, 12)))
+      || results.find(x => norm(x.artistName).includes(norm(a)))
+      || results[0];
+    if (!hit) { log('обкладинка онлайн: не знайдено —', a, '—', t); return null; }
+    const url = hit.artworkUrl100.replace(/\/\d+x\d+bb\./, '/300x300bb.');
+    const img = await net.fetch(url);
+    if (!img.ok) return null;
+    const buf = Buffer.from(await img.arrayBuffer());
+    const data = `data:${img.headers.get('content-type') || 'image/jpeg'};base64,${buf.toString('base64')}`;
+    onlineCovers.set(key, data);
+    if (onlineCovers.size > 200) onlineCovers.delete(onlineCovers.keys().next().value);
+    log('обкладинка онлайн знайдена:', hit.artistName, '—', hit.trackName);
+    return data;
+  } catch (e) {
+    log('обкладинка онлайн: помилка —', e.message);
+    return null;
+  }
+}
 let mediaFailures = 0;
 let weather = null;
 let weatherTimer = null;
@@ -534,7 +612,32 @@ async function pollMedia() {
   mediaFailures = 0;
   if (r.stale) { log('native: медіа-сесія не відповідає, перезапуск мосту'); native.restart(); }
   if (r.ok) {
-    if (r.coverChanged) lastCover = r.cover ? `data:${r.mime || 'image/jpeg'};base64,${r.cover}` : null;
+    const trackKey = `${r.title}|${r.artist}|${r.app}`;
+    if (r.coverChanged) {
+      lastCover = r.cover ? `data:${r.mime || 'image/jpeg'};base64,${r.cover}` : null;
+      coverSource = r.cover ? 'player' : null;
+      if (r.cover && coverLogKey !== trackKey + '|ok') { coverLogKey = trackKey + '|ok'; log('обкладинка від плеєра:', r.title, '—', Math.round(r.cover.length * 0.75 / 1024), 'КБ'); }
+    }
+    // плеєр не віддав обкладинку — пишемо причину в лог (раз на трек)
+    if (r.coverErr && coverLogKey !== trackKey) {
+      coverLogKey = trackKey;
+      log('обкладинка: плеєр не віддав —', r.coverErr, '·', r.app, '·', r.title);
+    }
+    // запасний варіант: шукаємо обкладинку в інтернеті за назвою й виконавцем
+    if (!lastCover && settings.coverOnline && r.title && (r.coverTries >= 2 || r.coverDone === false && r.coverTries >= 8)) {
+      if (onlineCoverKey !== trackKey) {
+        onlineCoverKey = trackKey;
+        fetchOnlineCover(r.title, r.artist).then(data => {
+          if (!data || onlineCoverKey !== trackKey || lastCover) return;
+          lastCover = data;
+          coverSource = 'online';
+          if (media.ok && `${media.title}|${media.artist}|${media.app}` === trackKey) {
+            media = { ...media, cover: lastCover, coverSource };
+            send('state:media', media);
+          }
+        });
+      }
+    }
     media = {
       ok: true,
       title: r.title || '',
@@ -547,7 +650,8 @@ async function pollMedia() {
       duration: Number(r.duration) || 0,
       updated: Number(r.updated) || 0,
       receivedAt: Date.now(),
-      cover: lastCover
+      cover: lastCover,
+      coverSource
     };
   } else {
     media = { ok: false };
@@ -994,6 +1098,279 @@ ipcMain.on('open:winsettings', (_e, page) => {
   if (pages[page]) require('electron').shell.openExternal(pages[page]);
 });
 
+// ───────────────────────── Обрані програми ─────────────────────────
+// Плитки в острівці, що запускають програми, файли й папки одним кліком.
+const favIconsFile = () => path.join(app.getPath('userData'), 'fav-icons.json');
+let favIcons = {};   // id -> data URL значка
+function loadFavIcons() {
+  try { favIcons = JSON.parse(fs.readFileSync(favIconsFile(), 'utf8')) || {}; } catch { favIcons = {}; }
+}
+let favSaveTimer = null;
+function saveFavIcons() {
+  clearTimeout(favSaveTimer);
+  favSaveTimer = setTimeout(() => {
+    try { fs.writeFileSync(favIconsFile(), JSON.stringify(favIcons), 'utf8'); } catch {}
+  }, 300);
+}
+function favPayload() { return { items: settings.favorites, icons: favIcons }; }
+function broadcastFavs() {
+  const p = favPayload();
+  send('fav:list', p);
+  if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send('fav:list', p);
+  buildTrayMenu();
+}
+
+// ───── Справжні значки: IShellItemImageFactory через native/icons.ps1 ─────
+// v2: попередня версія кешу містила зіпсовані значки (помилка копіювання рядків) — не використовуємо її
+const iconCacheFile = () => path.join(app.getPath('userData'), 'icon-cache-v2.json');
+let iconCache = null;   // ім'я (шлях або shell:AppsFolder\…) -> data URL | null
+function loadIconCache() {
+  if (iconCache) return;
+  try { fs.unlinkSync(path.join(app.getPath('userData'), 'icon-cache.json')); } catch {}
+  try { iconCache = JSON.parse(fs.readFileSync(iconCacheFile(), 'utf8')) || {}; } catch { iconCache = {}; }
+}
+let iconCacheTimer = null;
+function saveIconCache() {
+  clearTimeout(iconCacheTimer);
+  iconCacheTimer = setTimeout(() => {
+    const keys = Object.keys(iconCache);
+    if (keys.length > 800) keys.slice(0, keys.length - 800).forEach(k => delete iconCache[k]);
+    try { fs.writeFileSync(iconCacheFile(), JSON.stringify(iconCache), 'utf8'); } catch {}
+  }, 500);
+}
+const shellName = f => (f.kind === 'app' ? `shell:AppsFolder\\${f.target}` : f.target);
+
+// Витягає значки для списку імен одним процесом PowerShell; onItem — по мірі готовності
+function extractShellIcons(names, onItem) {
+  return new Promise(resolve => {
+    const out = {};
+    names = [...new Set((names || []).filter(n => typeof n === 'string' && n && n.length < 1024))];
+    if (!IS_WIN || !names.length) return resolve(out);
+    const listFile = path.join(app.getPath('temp'), `atoll-icons-${process.pid}-${Date.now()}.json`);
+    try { fs.writeFileSync(listFile, JSON.stringify(names), 'utf8'); } catch { return resolve(out); }
+    const script = nativeScriptPath().replace(/bridge\.ps1$/, 'icons.ps1');
+    const ps = spawn('powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', script, listFile, '64'],
+      { windowsHide: true });
+    let buf = '';
+    ps.stdout.setEncoding('utf8');
+    ps.stdout.on('data', ch => {
+      buf += ch;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).replace(/^﻿/, '').trim();
+        buf = buf.slice(i + 1);
+        if (!line) continue;
+        try {
+          const o = JSON.parse(line);
+          if (!o.k) continue;
+          out[o.k] = o.v ? `data:image/png;base64,${o.v}` : null;
+          if (onItem) onItem(o.k, out[o.k]);
+        } catch {}
+      }
+    });
+    ps.stderr.on('data', d => log('icons.ps1:', String(d).trim().slice(0, 300)));
+    const timer = setTimeout(() => { try { ps.kill(); } catch {} }, 90 * 1000);
+    const done = () => { clearTimeout(timer); try { fs.unlinkSync(listFile); } catch {} resolve(out); };
+    ps.on('exit', done);
+    ps.on('error', e => { log('icons.ps1 не запустився:', e.message); done(); });
+  });
+}
+
+// Значок для одного елемента: кеш → оболонка Windows → запасний app.getFileIcon
+async function shellIcon(name, fallbackPath) {
+  loadIconCache();
+  if (iconCache[name]) return iconCache[name];
+  const got = await extractShellIcons([name]);
+  if (got[name]) { iconCache[name] = got[name]; saveIconCache(); return got[name]; }
+  const p = fallbackPath || (path.isAbsolute(name) ? name : null);
+  if (p) {
+    try {
+      const img = await app.getFileIcon(p, { size: 'large' });
+      if (img && !img.isEmpty()) return img.toDataURL();
+    } catch {}
+  }
+  return null;
+}
+
+// Один раз оновлюємо значки вже доданих обраних (раніше бралися з ярликів і бували неточні)
+async function refreshFavoriteIcons() {
+  if (!IS_WIN || !settings.favorites.length || settings.favIconsV === 3) return;
+  const names = settings.favorites.map(shellName);
+  const got = await extractShellIcons(names);
+  let changed = false;
+  for (const f of settings.favorites) {
+    const v = got[shellName(f)];
+    if (v) { favIcons[f.id] = v; loadIconCache(); iconCache[shellName(f)] = v; changed = true; }
+  }
+  settings.favIconsV = 3;
+  saveSettings();
+  if (changed) { saveFavIcons(); saveIconCache(); broadcastFavs(); }
+  log('значки обраних оновлено:', Object.values(got).filter(Boolean).length, 'з', names.length);
+}
+
+function niceName(p) {
+  const base = path.basename(p).replace(/\.(lnk|exe|url|appref-ms)$/i, '');
+  return base || p;
+}
+
+async function addFavorite(item) {
+  const list = settings.favorites;
+  if (list.length >= 48) return { ok: false, error: t('Забагато обраних (максимум 48)') };
+  if (list.some(f => f.kind === item.kind && String(f.target).toLowerCase() === String(item.target).toLowerCase())) {
+    return { ok: false, error: t('Уже в обраних') };
+  }
+  const fav = {
+    id: 'f' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    name: String(item.name || '').slice(0, 60) || (item.kind === 'path' ? niceName(item.target) : 'App'),
+    kind: item.kind,
+    target: String(item.target),
+    iconFrom: item.iconFrom || null
+  };
+  settings.favorites = [...list, fav];
+  saveSettings();
+  broadcastFavs();
+  const icon = await shellIcon(shellName(fav), fav.iconFrom || (fav.kind === 'path' ? fav.target : null));
+  if (icon) { favIcons[fav.id] = icon; saveFavIcons(); broadcastFavs(); }
+  return { ok: true, id: fav.id };
+}
+
+async function addFavoritePaths(paths) {
+  let added = 0, last = null;
+  for (const p of (paths || []).slice(0, 20)) {
+    if (typeof p !== 'string' || !path.isAbsolute(p) || !fs.existsSync(p)) continue;
+    let name = niceName(p);
+    if (/\.lnk$/i.test(p)) {
+      try { const l = require('electron').shell.readShortcutLink(p); if (l.description && l.description.length < 40) name = name || l.description; } catch {}
+    }
+    const r = await addFavorite({ kind: 'path', target: p, name });
+    if (r.ok) added++; else last = r.error;
+  }
+  return { ok: added > 0, added, error: added ? null : last };
+}
+
+function launchFavorite(id) {
+  const f = settings.favorites.find(x => x.id === id);
+  if (!f) return { ok: false };
+  const { shell } = require('electron');
+  log('запуск обраного:', f.name);
+  if (f.kind === 'app') {
+    // програми з меню «Пуск», зокрема з Microsoft Store
+    if (!/^[^"<>|\r\n]+$/.test(f.target)) return { ok: false };
+    spawn('explorer.exe', [`shell:AppsFolder\\${f.target}`], { detached: true, stdio: 'ignore' }).unref();
+    return { ok: true };
+  }
+  if (!fs.existsSync(f.target)) return { ok: false, error: t('Файл не знайдено: {p}', { p: f.target }) };
+  shell.openPath(f.target).then(err => { if (err) log('обране: не вдалося відкрити', f.target, err); });
+  return { ok: true };
+}
+
+// Список програм із меню «Пуск» (Get-StartApps) + ярлики для значків
+let startAppsCache = null;
+function scanLnk(dir, out, depth = 0) {
+  if (depth > 4) return;
+  let entries = [];
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  for (const e of entries) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) scanLnk(p, out, depth + 1);
+    else if (/\.lnk$/i.test(e.name)) {
+      const key = e.name.replace(/\.lnk$/i, '').toLowerCase();
+      if (!out.has(key)) out.set(key, p);
+    }
+  }
+}
+function listStartApps() {
+  if (startAppsCache && Date.now() - startAppsCache.at < 5 * 60 * 1000) return Promise.resolve(startAppsCache.list);
+  return new Promise(resolve => {
+    if (!IS_WIN) return resolve([]);
+    const ps = '[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | Select-Object Name, AppID | ConvertTo-Json -Compress';
+    require('child_process').execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps],
+      { windowsHide: true, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8' }, (err, stdout) => {
+        let apps = [];
+        try { apps = JSON.parse(String(stdout).replace(/^\uFEFF/, '')); } catch { apps = []; }
+        if (!Array.isArray(apps)) apps = apps ? [apps] : [];
+        const lnks = new Map();
+        for (const d of [
+          path.join(process.env.ProgramData || 'C:\\ProgramData', 'Microsoft', 'Windows', 'Start Menu', 'Programs'),
+          path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs')
+        ]) scanLnk(d, lnks);
+        const seen = new Set();
+        const list = apps
+          .filter(a => a && a.Name && a.AppID && !seen.has(a.AppID) && seen.add(a.AppID))
+          .filter(a => !/uninstall|деінсталя|удалени|видален/i.test(a.Name))
+          .map(a => ({ name: a.Name, appId: a.AppID, lnk: lnks.get(String(a.Name).toLowerCase()) || null }))
+          .sort((x, y) => x.name.localeCompare(y.name, I18N.locale()));
+        if (err) log('Get-StartApps:', err.message);
+        startAppsCache = { at: Date.now(), list };
+        resolve(list);
+      });
+  });
+}
+
+ipcMain.handle('fav:get', () => favPayload());
+ipcMain.handle('fav:start-apps', () => listStartApps());
+// значки для списку «Пуск»: з кешу одразу, решта — одним процесом, по мірі готовності
+ipcMain.handle('fav:icons', async (e, names) => {
+  loadIconCache();
+  const out = {}, need = [];
+  for (const n of (names || []).slice(0, 600)) {
+    if (typeof n !== 'string') continue;
+    if (iconCache[n] !== undefined) out[n] = iconCache[n]; else need.push(n);
+  }
+  if (need.length) {
+    const sender = e.sender;
+    await extractShellIcons(need, (k, v) => {
+      iconCache[k] = v;
+      if (!sender.isDestroyed()) sender.send('fav:icon', { k, v });
+    });
+    saveIconCache();
+  }
+  return out;
+});
+ipcMain.handle('fav:add-app', (_e, a) => addFavorite({ kind: 'app', target: a.appId, name: a.name, iconFrom: a.lnk || null }));
+ipcMain.handle('fav:add-paths', (_e, paths) => addFavoritePaths(paths));
+ipcMain.handle('fav:pick', async (_e, kind) => {
+  const { dialog } = require('electron');
+  const parent = settingsWin && !settingsWin.isDestroyed() ? settingsWin : undefined;
+  const r = await dialog.showOpenDialog(parent, kind === 'folder'
+    ? { title: t('Виберіть папку'), properties: ['openDirectory', 'multiSelections'] }
+    : {
+        title: t('Виберіть програму або файл'),
+        properties: ['openFile', 'multiSelections'],
+        filters: [
+          { name: t('Програми та ярлики'), extensions: ['exe', 'lnk', 'url', 'appref-ms', 'bat', 'cmd'] },
+          { name: t('Усі файли'), extensions: ['*'] }
+        ]
+      });
+  if (r.canceled) return { ok: false, canceled: true };
+  return addFavoritePaths(r.filePaths);
+});
+ipcMain.handle('fav:remove', (_e, id) => {
+  settings.favorites = settings.favorites.filter(f => f.id !== id);
+  delete favIcons[id];
+  saveSettings(); saveFavIcons(); broadcastFavs();
+  return true;
+});
+ipcMain.handle('fav:move', (_e, { id, dir }) => {
+  const l = [...settings.favorites];
+  const i = l.findIndex(f => f.id === id);
+  const j = i + (dir < 0 ? -1 : 1);
+  if (i < 0 || j < 0 || j >= l.length) return false;
+  [l[i], l[j]] = [l[j], l[i]];
+  settings.favorites = l;
+  saveSettings(); broadcastFavs();
+  return true;
+});
+ipcMain.handle('fav:rename', (_e, { id, name }) => {
+  const f = settings.favorites.find(x => x.id === id);
+  if (!f) return false;
+  f.name = String(name || '').trim().slice(0, 60) || f.name;
+  saveSettings(); broadcastFavs();
+  return true;
+});
+ipcMain.handle('fav:launch', (_e, id) => launchFavorite(id));
+
 // ───────────────────────── Про програму, оновлення, службове ─────────────────────────
 function pkgVersion(name) {
   try { return require(name + '/package.json').version; } catch { return null; }
@@ -1023,7 +1400,7 @@ ipcMain.on('app:open-url', (_e, url) => {
 });
 ipcMain.handle('app:reset', () => {
   // скидаємо лише налаштування; історію сповіщень і сесію Telegram не чіпаємо
-  const keep = { city: settings.city };
+  const keep = { city: settings.city, favorites: settings.favorites, autoStart: settings.autoStart, runKeyMigrated: settings.runKeyMigrated };
   settings = { ...DEFAULTS, ...keep, notifications: { ...DEFAULTS.notifications }, tuning: { ...DEFAULTS.tuning } };
   saveSettings();
   I18N.setLang(settings.uiLang);
@@ -1135,6 +1512,7 @@ function recoverAfterWake(reason) {
 }
 ipcMain.on('island:ready', () => {
   sendTheme();
+  send('fav:list', favPayload());
   sendTuning();
   if (currentCall) send('call:state', { ...currentCall, icon: appIcons[currentCall.iconKey] || null });
   send('notif:history', notifPayload());
@@ -1144,7 +1522,7 @@ ipcMain.on('island:ready', () => {
   send('state:platform', { platform: process.platform });
 });
 ipcMain.on('media:cmd', (_e, cmd) => mediaCommand(cmd));
-ipcMain.on('settings:open', openSettings);
+ipcMain.on('settings:open', (_e, section) => openSettings(section));
 ipcMain.on('display:identify', identifyDisplays);
 ipcMain.handle('settings:get', () => settingsPayload());
 ipcMain.handle('settings:set', (_e, patch) => updateSettings(patch));
@@ -1156,6 +1534,9 @@ app.whenReady().then(() => {
   log('старт Atoll', app.getVersion(), 'Electron', process.versions.electron);
   loadSettings();
   I18N.setLang(settings.uiLang);
+  syncAutoStart();
+  loadFavIcons();
+  setTimeout(refreshFavoriteIcons, 4000);
   loadNotifs();
   createIsland();
   initTelegramApi();

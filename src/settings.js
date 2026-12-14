@@ -37,6 +37,7 @@ function renderLook(s) {
   if (document.activeElement !== $('#opacity')) $('#opacity').value = s.opacity;
   $('#opacityVal').textContent = `${s.opacity}%`;
   document.querySelectorAll('#musicStyle input').forEach(i => { i.checked = i.value === s.musicStyle; });
+  $('#coverOnline').checked = s.coverOnline !== false;
 }
 
 let accT;
@@ -82,7 +83,14 @@ function render(p) {
   });
 
   $('#onTop').checked = !!s.alwaysOnTop;
-  $('#autoStart').checked = !!s.autoStart;
+  // автозавантаження: показуємо реальний стан у Windows
+  const ai = p.autoStartInfo || { effective: !!s.autoStart, blocked: false };
+  $('#autoStart').checked = !!ai.effective;
+  $('#autoHint').textContent = ai.blocked
+    ? T('Вимкнено в Диспетчері завдань — увімкніть перемикач, щоб дозволити знову')
+    : ai.effective
+      ? (p.packaged ? T('Atoll запускається після входу в Windows і чекає в треї') : T('Режим розробки: в автозапуск додано electron.exe з цим проєктом'))
+      : T('Atoll не запускається сам — лише вручну');
   if (document.activeElement !== $('#offset')) $('#offset').value = s.offsetY;
   $('#offsetVal').textContent = `${s.offsetY} px`;
 
@@ -505,3 +513,176 @@ document.addEventListener('click', e => {
   const a = e.target.closest('[data-act="mytg"]');
   if (a) { e.preventDefault(); myland.tgOpenMyTelegram(); }
 });
+
+
+// ───────── Обрані програми ─────────
+let favData = { items: [], icons: {} };
+let renaming = null;
+const PLACEHOLDER_COLORS = ['#e17076', '#faa774', '#a695e7', '#7bc862', '#6ec9cb', '#65aadd', '#ee7aae'];
+function colorFor(key) { let h = 0; for (const c of String(key)) h = (h * 31 + c.charCodeAt(0)) | 0; return PLACEHOLDER_COLORS[Math.abs(h) % PLACEHOLDER_COLORS.length]; }
+function letters(name) {
+  const w = String(name || '?').replace(/[^\p{L}\p{N}\s]/gu, '').trim().split(/\s+/).filter(Boolean);
+  return ((w[0] || '?').charAt(0) + (w[1] ? w[1].charAt(0) : '')).toUpperCase();
+}
+function fillFavIcon(box, icon, name, key) {
+  box.innerHTML = '';
+  if (icon) { const im = document.createElement('img'); im.src = icon; im.alt = ''; box.appendChild(im); box.style.background = ''; }
+  else { box.textContent = letters(name); box.style.background = colorFor(key); }
+}
+function showFavErr(msg) {
+  const e = $('#favErr');
+  e.textContent = msg || '';
+  e.classList.toggle('hidden', !msg);
+  if (msg) setTimeout(() => e.classList.add('hidden'), 5000);
+}
+
+function renderFavs(p) {
+  favData = p || favData;
+  const box = $('#favList');
+  box.innerHTML = '';
+  if (!favData.items.length) {
+    const d = document.createElement('div');
+    d.className = 'fav-empty';
+    d.textContent = T('Поки порожньо. Додані програми з’являться в острівці на вкладці з плитками.');
+    box.appendChild(d);
+    return;
+  }
+  favData.items.forEach((f, i) => {
+    const r = document.createElement('div');
+    r.className = 'fav-row';
+    r.innerHTML = `<div class="fav-ico"></div><div class="fav-text"><div class="fav-name"></div><div class="fav-path"></div></div>
+      <div class="fav-btns">
+        <button data-a="up" title="${T('Вище')}">▲</button><button data-a="down" title="${T('Нижче')}">▼</button>
+        <button data-a="ren" title="${T('Перейменувати')}">✎</button><button data-a="run" title="${T('Запустити')}">▶</button>
+        <button data-a="del" class="del" title="${T('Прибрати')}">✕</button>
+      </div>`;
+    fillFavIcon(r.querySelector('.fav-ico'), favData.icons[f.id], f.name, f.id);
+    r.querySelector('.fav-path').textContent = f.kind === 'app' ? T('Програма з меню «Пуск»') : f.target;
+    const nm = r.querySelector('.fav-name');
+    if (renaming === f.id) {
+      const inp = document.createElement('input');
+      inp.value = f.name;
+      nm.appendChild(inp);
+      const done = async ok => { renaming = null; if (ok) await myland.favRename(f.id, inp.value); else renderFavs(); };
+      inp.addEventListener('keydown', e => { if (e.key === 'Enter') done(true); else if (e.key === 'Escape') done(false); });
+      inp.addEventListener('blur', () => done(true));
+      setTimeout(() => { inp.focus(); inp.select(); }, 20);
+    } else nm.textContent = f.name;
+    r.querySelector('[data-a="up"]').disabled = i === 0;
+    r.querySelector('[data-a="down"]').disabled = i === favData.items.length - 1;
+    r.querySelectorAll('[data-a]').forEach(b => b.addEventListener('click', async () => {
+      const a = b.dataset.a;
+      if (a === 'up') myland.favMove(f.id, -1);
+      else if (a === 'down') myland.favMove(f.id, 1);
+      else if (a === 'ren') { renaming = f.id; renderFavs(); }
+      else if (a === 'run') { const res = await myland.favLaunch(f.id); if (res && res.error) showFavErr(res.error); }
+      else if (a === 'del') myland.favRemove(f.id);
+    }));
+    box.appendChild(r);
+  });
+}
+myland.on('fav:list', renderFavs);
+myland.favGet().then(renderFavs);
+
+$('#favPickFile').addEventListener('click', async () => { const r = await myland.favPick('file'); if (r && !r.ok && !r.canceled) showFavErr(r.error); });
+$('#favPickFolder').addEventListener('click', async () => { const r = await myland.favPick('folder'); if (r && !r.ok && !r.canceled) showFavErr(r.error); });
+
+// перетягування в список
+(() => {
+  const card = $('#favCard');
+  let depth = 0;
+  card.addEventListener('dragenter', e => { e.preventDefault(); depth++; card.classList.add('drag'); });
+  card.addEventListener('dragover', e => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
+  card.addEventListener('dragleave', () => { if (--depth <= 0) { depth = 0; card.classList.remove('drag'); } });
+  card.addEventListener('drop', async e => {
+    e.preventDefault(); depth = 0; card.classList.remove('drag');
+    const paths = [...e.dataTransfer.files].map(f => myland.pathForFile(f)).filter(Boolean);
+    if (!paths.length) return;
+    const r = await myland.favAddPaths(paths);
+    if (r && !r.ok) showFavErr(r.error);
+  });
+  // щоб випадково кинутий файл поза карткою не відкрився у вікні
+  window.addEventListener('dragover', e => e.preventDefault());
+  window.addEventListener('drop', e => e.preventDefault());
+})();
+
+// вибір із меню «Пуск»
+let startApps = null;
+const iconCache = {};
+function renderStartList() {
+  const list = $('#startList');
+  const q = $('#startSearch').value.trim().toLowerCase();
+  list.innerHTML = '';
+  if (!startApps) {
+    list.innerHTML = '<div class="modal-empty"></div>';
+    list.firstChild.textContent = T('Завантаження списку програм…');
+    return;
+  }
+  const items = startApps.filter(a => !q || a.name.toLowerCase().includes(q));
+  if (!items.length) {
+    list.innerHTML = '<div class="modal-empty"></div>';
+    list.firstChild.textContent = T('Нічого не знайдено');
+    return;
+  }
+  const have = new Set(favData.items.filter(f => f.kind === 'app').map(f => f.target));
+  const needIcons = [];
+  for (const a of items.slice(0, 400)) {
+    const r = document.createElement('div');
+    r.className = 'sa-row' + (have.has(a.appId) ? ' added' : '');
+    r.innerHTML = '<div class="fav-ico"></div><div class="sa-name"></div><div class="sa-add"></div>';
+    r.querySelector('.sa-name').textContent = a.name;
+    r.querySelector('.sa-add').textContent = have.has(a.appId) ? T('✓ додано') : T('+ Додати');
+    const ico = r.querySelector('.fav-ico');
+    const key = saKey(a);
+    ico.dataset.key = key;
+    fillFavIcon(ico, iconCache[key], a.name, a.appId);
+    if (iconCache[key] === undefined) needIcons.push(key);
+    r.addEventListener('click', async () => {
+      if (r.classList.contains('added')) return;
+      const res = await myland.favAddApp(a);
+      if (res && res.ok) { r.classList.add('added'); r.querySelector('.sa-add').textContent = T('✓ додано'); }
+    });
+    list.appendChild(r);
+  }
+  loadIcons(needIcons);
+}
+// значок програми з меню «Пуск» — той самий, що показує Windows (за ID програми)
+const saKey = a => 'shell:AppsFolder\\' + a.appId;
+function applyIcon(k, v) {
+  if (!v) return;
+  document.querySelectorAll('#startList .fav-ico').forEach(box => {
+    if (box.dataset.key === k) fillFavIcon(box, v, '', k);
+  });
+}
+async function loadIcons(keys) {
+  keys = keys.filter(k => iconCache[k] === undefined);
+  if (!keys.length) return;
+  keys.forEach(k => { iconCache[k] = null; });       // щоб не запитувати повторно
+  const got = await myland.favIcons(keys);            // з кешу — одразу, решта приходить подіями
+  for (const [k, v] of Object.entries(got)) { iconCache[k] = v; applyIcon(k, v); }
+}
+myland.on('fav:icon', ({ k, v }) => { iconCache[k] = v; applyIcon(k, v); });
+$('#favFromStart').addEventListener('click', async () => {
+  $('#startModal').classList.remove('hidden');
+  $('#startSearch').value = '';
+  renderStartList();
+  setTimeout(() => $('#startSearch').focus(), 50);
+  if (!startApps) { startApps = await myland.favStartApps(); renderStartList(); }
+});
+$('#startSearch').addEventListener('input', renderStartList);
+$('#startClose').addEventListener('click', () => $('#startModal').classList.add('hidden'));
+$('#startModal').addEventListener('click', e => { if (e.target.id === 'startModal') $('#startModal').classList.add('hidden'); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') $('#startModal').classList.add('hidden'); });
+
+// перехід до розділу за запитом острівця («Змінити» на вкладці програм)
+function gotoSection(sec) {
+  const it = document.querySelector(`.nav-item[data-sec="${sec}"]`);
+  if (it) it.click();
+}
+myland.on('settings:goto', gotoSection);
+(() => {
+  const sec = new URLSearchParams(location.search).get('section');
+  if (sec) setTimeout(() => gotoSection(sec), 350);
+})();
+
+$('#coverOnline').addEventListener('change', e => myland.setSettings({ coverOnline: e.target.checked }));

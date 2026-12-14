@@ -1,9 +1,9 @@
 'use strict';
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const CHANNELS = [
   'state:media', 'state:lang', 'state:weather', 'state:platform', 'state:theme',
-  'island:hover', 'settings:changed', 'notif:new', 'notif:history', 'notif:icon', 'tg:state', 'call:state', 'state:tuning', 'update:state'
+  'island:hover', 'settings:changed', 'notif:new', 'notif:history', 'notif:icon', 'tg:state', 'call:state', 'state:tuning', 'update:state', 'fav:list', 'settings:goto', 'fav:icon'
 ];
 
 contextBridge.exposeInMainWorld('myland', {
@@ -16,7 +16,7 @@ contextBridge.exposeInMainWorld('myland', {
   input: () => ipcRenderer.send('island:input'),
   setRect: r => ipcRenderer.send('island:rect', { w: r.w, h: r.h }),
   mediaCmd: cmd => ipcRenderer.send('media:cmd', cmd),
-  openSettings: () => ipcRenderer.send('settings:open'),
+  openSettings: section => ipcRenderer.send('settings:open', section || ''),
   identify: () => ipcRenderer.send('display:identify'),
   getSettings: () => ipcRenderer.invoke('settings:get'),
   setSettings: patch => ipcRenderer.invoke('settings:set', patch),
@@ -55,5 +55,19 @@ contextBridge.exposeInMainWorld('myland', {
   openLog: () => ipcRenderer.send('app:open-log'),
   openUrl: url => ipcRenderer.send('app:open-url', url),
   resetSettings: () => ipcRenderer.invoke('app:reset'),
+
+  // обрані програми
+  favGet: () => ipcRenderer.invoke('fav:get'),
+  favStartApps: () => ipcRenderer.invoke('fav:start-apps'),
+  favIcons: lnks => ipcRenderer.invoke('fav:icons', lnks),
+  favAddApp: a => ipcRenderer.invoke('fav:add-app', a),
+  favAddPaths: paths => ipcRenderer.invoke('fav:add-paths', paths),
+  favPick: kind => ipcRenderer.invoke('fav:pick', kind),
+  favRemove: id => ipcRenderer.invoke('fav:remove', id),
+  favMove: (id, dir) => ipcRenderer.invoke('fav:move', { id, dir }),
+  favRename: (id, name) => ipcRenderer.invoke('fav:rename', { id, name }),
+  favLaunch: id => ipcRenderer.invoke('fav:launch', id),
+  // шлях перетягнутого файлу (File.path прибрали в нових Electron)
+  pathForFile: f => { try { return webUtils.getPathForFile(f); } catch { return ''; } },
   openWinSettings: page => ipcRenderer.send('open:winsettings', page)
 });
