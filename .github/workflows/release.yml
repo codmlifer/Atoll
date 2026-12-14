@@ -35,3 +35,11 @@ jobs:
         run: npm run release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # electron-builder створює реліз без опису (лише назву й тег),
+      # тому вставляємо текст із CHANGELOG.md окремим кроком.
+      - name: Записати опис релізу з CHANGELOG.md
+        shell: bash
+        run: gh release edit "$GITHUB_REF_NAME" --notes-file build/release-notes.md
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

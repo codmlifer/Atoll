@@ -83,8 +83,10 @@ git push --follow-tags
 ## Як потрапляє «що нового» в реліз
 
 - `build/release-notes.js` бере з `CHANGELOG.md` секцію поточної версії (з `package.json`) і пише її в `build/release-notes.md`.
-- `package.json → build.releaseInfo.releaseNotesFile` каже electron-builder використати цей файл як **опис релізу на GitHub**.
+- `package.json → build.releaseInfo.releaseNotesFile` кладе цей текст у `latest.yml` — звідти його бере програма для нової версії.
 - Скрипт `npm run release` (його запускає GitHub Actions) спершу готує опис, потім збирає й публікує.
+- electron-builder створює реліз **без опису**, тому останній крок `release.yml` записує його командою
+  `gh release edit vX.Y.Z --notes-file build/release-notes.md`.
 - Atoll показує той самий текст:
   - для **нової** версії — з даних оновлення (electron-updater бере опис із GitHub);
   - для **встановленої** — запитом до GitHub API (`/releases/tags/vX.Y.Z`).
@@ -104,6 +106,7 @@ git push --follow-tags
 | Actions: `403` під час публікації | Репозиторій → Settings → Actions → General → Workflow permissions → **Read and write**. |
 | Збірка впала, треба перевипустити ту саму версію | `git tag -d v1.3.0` → `git push origin :refs/tags/v1.3.0` → видали чернетку релізу на GitHub, якщо є → виправ → `git tag v1.3.0` → `git push origin v1.3.0`. |
 | У релізі виявилася помилка | Не видаляй реліз — випусти виправлення: допиши в `[Unreleased]` → `npm version patch` → push. Користувачі оновляться до нього. |
+| На сторінці релізу замість опису лише `vX.Y.Z` / `X.Y.Z` | Не спрацював крок «Записати опис релізу». Виправ вручну: `npm run release-notes`, потім `gh release edit vX.Y.Z --notes-file build/release-notes.md` (або встав текст через ✏️ Edit на GitHub). |
 | Опис релізу загальний («Повний перелік змін — у CHANGELOG.md») | У `CHANGELOG.md` не було секції цієї версії. Відредагуй опис релізу на GitHub вручну. |
 
 ## Корисне
