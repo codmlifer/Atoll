@@ -3,6 +3,7 @@ const I18N = window.ATOLL_I18N;
 const T = I18N.t;
 I18N.translateDom(document.body);
 const $ = s => document.querySelector(s);
+const $$q = s => document.querySelectorAll(s);
 let state = null;
 
 const { THEMES } = window.MYLAND_THEMES;
@@ -38,6 +39,8 @@ function renderLook(s) {
   $('#opacityVal').textContent = `${s.opacity}%`;
   document.querySelectorAll('#musicStyle input').forEach(i => { i.checked = i.value === s.musicStyle; });
   $('#coverOnline').checked = s.coverOnline !== false;
+  document.querySelectorAll('#volTarget button').forEach(b => b.classList.toggle('sel', b.dataset.v === (s.volTarget || 'app')));
+  $('#capsIndicator').checked = s.capsIndicator !== false;
 }
 
 let accT;
@@ -433,6 +436,7 @@ const UPD_TEXT = {
 };
 function renderUpdate(st) {
   st = st || { status: 'idle' };
+  window.__updState = st;
   $('#updStatus').textContent = T(UPD_TEXT[st.status] || st.status, { v: st.version || '', p: st.percent || 0, e: st.error || '' });
   $('#updCheck').disabled = ['dev', 'not-configured', 'unavailable', 'checking', 'downloading'].includes(st.status);
   $('#updInstall').classList.toggle('hidden', st.status !== 'downloaded');
@@ -676,6 +680,11 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') $('#startMod
 
 // перехід до розділу за запитом острівця («Змінити» на вкладці програм)
 function gotoSection(sec) {
+  if (sec === 'whatsnew') {                  // зі сповіщення про оновлення в острівці
+    gotoSection('about');
+    setTimeout(() => openNotes('update'), 250);
+    return;
+  }
   const it = document.querySelector(`.nav-item[data-sec="${sec}"]`);
   if (it) it.click();
 }
@@ -686,3 +695,85 @@ myland.on('settings:goto', gotoSection);
 })();
 
 $('#coverOnline').addEventListener('change', e => myland.setSettings({ coverOnline: e.target.checked }));
+
+$$q('#volTarget button').forEach(b => b.addEventListener('click', () => myland.setSettings({ volTarget: b.dataset.v })));
+$('#capsIndicator').addEventListener('change', e => myland.setSettings({ capsIndicator: e.target.checked }));
+
+// ───────── «Що нового» ─────────
+// Нотатки з GitHub бувають HTML (фід оновлень) або Markdown (тіло релізу) — показуємо безпечно.
+function mdToHtml(md) {
+  const esc = x => x.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const inline = x => esc(x)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[\s(])_([^_]+)_(?=[\s).,!?]|$)/g, '$1<em>$2</em>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2">$1</a>');
+  const out = []; let list = null;
+  for (const raw of String(md || '').replace(/\r/g, '').split('\n')) {
+    const line = raw.trimEnd();
+    const h = line.match(/^(#{1,4})\s+(.*)$/);
+    const li = line.match(/^\s*[-*+]\s+(.*)$/) || line.match(/^\s*\d+[.)]\s+(.*)$/);
+    if (li) { if (!list) { list = []; } list.push(`<li>${inline(li[1])}</li>`); continue; }
+    if (list) { out.push(`<ul>${list.join('')}</ul>`); list = null; }
+    if (h) out.push(`<h${Math.min(4, h[1].length + 1)}>${inline(h[2])}</h${Math.min(4, h[1].length + 1)}>`);
+    else if (line.trim()) out.push(`<p>${inline(line)}</p>`);
+  }
+  if (list) out.push(`<ul>${list.join('')}</ul>`);
+  return out.join('');
+}
+function sanitize(html) {
+  const ALLOWED = new Set(['P', 'UL', 'OL', 'LI', 'H1', 'H2', 'H3', 'H4', 'H5', 'STRONG', 'B', 'EM', 'I', 'CODE', 'PRE', 'A', 'BR', 'BLOCKQUOTE']);
+  const doc = new DOMParser().parseFromString(`<div>${html}</div>`, 'text/html');
+  const root = doc.body.firstChild;
+  (function walk(node) {
+    for (const ch of [...node.childNodes]) {
+      if (ch.nodeType === 1) {
+        if (!ALLOWED.has(ch.tagName)) {             // незнайомий тег — лишаємо лише вміст
+          walk(ch);
+          ch.replaceWith(...ch.childNodes);
+          continue;
+        }
+        for (const a of [...ch.attributes]) {
+          if (!(ch.tagName === 'A' && a.name === 'href' && /^https:\/\//.test(a.value))) ch.removeAttribute(a.name);
+        }
+        walk(ch);
+      } else if (ch.nodeType !== 3) ch.remove();
+    }
+  })(root);
+  return root.innerHTML;
+}
+let notesData = null;
+async function openNotes(what) {
+  $('#notesModal').classList.remove('hidden');
+  $('#notesTitle').textContent = T('Що нового');
+  $('#notesSub').textContent = T('Завантаження…');
+  $('#notesBody').innerHTML = '';
+  const d = await myland.updateNotes(what);
+  notesData = d;
+  const isNew = d && d.kind !== 'current';
+  $('#notesTitle').textContent = T('Що нового у версії {v}', { v: d.version });
+  $('#notesSub').textContent = isNew
+    ? T('У вас версія {c}', { c: d.current }) + (d.kind === 'downloaded' ? ' · ' + T('оновлення завантажено') : '')
+    : T('Встановлена версія');
+  const html = d.notes ? sanitize(d.format === 'md' ? mdToHtml(d.notes) : d.notes) : '';
+  $('#notesBody').innerHTML = html || `<div class="notes-empty"></div>`;
+  if (!html) $('#notesBody .notes-empty').textContent = T('Опис цієї версії недоступний. Подивіться сторінку випусків на GitHub.');
+  $('#notesInstall').classList.toggle('hidden', d.kind !== 'downloaded');
+}
+$('#notesBody').addEventListener('click', e => {
+  const a = e.target.closest('a');
+  if (a) { e.preventDefault(); if (/^https:\/\//.test(a.href)) myland.openUrl(a.href); }
+});
+$('#notesClose').addEventListener('click', () => $('#notesModal').classList.add('hidden'));
+$('#notesModal').addEventListener('click', e => { if (e.target.id === 'notesModal') $('#notesModal').classList.add('hidden'); });
+$('#notesInstall').addEventListener('click', () => myland.updateInstall());
+$('#notesAll').addEventListener('click', async e => {
+  e.preventDefault();
+  const url = (notesData && notesData.url) || await myland.releasesUrl();
+  if (url) myland.openUrl(url);
+});
+$('#updNotes').addEventListener('click', () => {
+  const st = window.__updState || {};
+  openNotes(['available', 'downloading', 'downloaded'].includes(st.status) ? 'update' : 'current');
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape') $('#notesModal').classList.add('hidden'); });

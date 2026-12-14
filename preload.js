@@ -3,7 +3,7 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const CHANNELS = [
   'state:media', 'state:lang', 'state:weather', 'state:platform', 'state:theme',
-  'island:hover', 'settings:changed', 'notif:new', 'notif:history', 'notif:icon', 'tg:state', 'call:state', 'state:tuning', 'update:state', 'fav:list', 'settings:goto', 'fav:icon'
+  'island:hover', 'settings:changed', 'notif:new', 'notif:history', 'notif:icon', 'tg:state', 'call:state', 'state:tuning', 'update:state', 'fav:list', 'settings:goto', 'fav:icon', 'state:caps', 'state:prefs', 'update:notify'
 ];
 
 contextBridge.exposeInMainWorld('myland', {
@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('myland', {
   input: () => ipcRenderer.send('island:input'),
   setRect: r => ipcRenderer.send('island:rect', { w: r.w, h: r.h }),
   mediaCmd: cmd => ipcRenderer.send('media:cmd', cmd),
+  setVolume: v => ipcRenderer.send('media:volume', v),
   openSettings: section => ipcRenderer.send('settings:open', section || ''),
   identify: () => ipcRenderer.send('display:identify'),
   getSettings: () => ipcRenderer.invoke('settings:get'),
@@ -51,6 +52,8 @@ contextBridge.exposeInMainWorld('myland', {
   appInfo: () => ipcRenderer.invoke('app:info'),
   updateCheck: () => ipcRenderer.invoke('update:check'),
   updateInstall: () => ipcRenderer.send('update:install'),
+  updateNotes: what => ipcRenderer.invoke('update:notes', what || 'update'),
+  releasesUrl: () => ipcRenderer.invoke('update:releases-url'),
   openData: () => ipcRenderer.send('app:open-data'),
   openLog: () => ipcRenderer.send('app:open-log'),
   openUrl: url => ipcRenderer.send('app:open-url', url),

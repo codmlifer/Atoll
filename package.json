@@ -9,8 +9,11 @@
   "scripts": {
     "start": "electron .",
     "dist": "electron-builder --win",
-    "release": "electron-builder --win --publish always",
-    "dist:nowine": "node build/build-no-wine.js"
+    "dist:nowine": "node build/build-no-wine.js",
+    "release-notes": "node build/release-notes.js",
+    "release": "node build/release-notes.js && electron-builder --win --publish always",
+    "preversion": "node build/changelog-version.js --check",
+    "version": "node build/changelog-version.js && git add CHANGELOG.md"
   },
   "devDependencies": {
     "electron": "^33.2.0",
@@ -76,7 +79,10 @@
         "releaseType": "release"
       }
     ],
-    "afterPack": "build/afterPack.js"
+    "afterPack": "build/afterPack.js",
+    "releaseInfo": {
+      "releaseNotesFile": "build/release-notes.md"
+    }
   },
   "dependencies": {
     "telegram": "^2.26.22",

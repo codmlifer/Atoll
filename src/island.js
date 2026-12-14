@@ -22,7 +22,7 @@ function currentSize(mode) {
     if (tab === 'apps') return { w: 500, h: appsHeight() };
     return { w: 500, h: 190 };
   }
-  if (mode === 'toast') return toast === 'notif' ? { w: 410, h: 80 } : { w: 340, h: 54 };
+  if (mode === 'toast') return toast === 'update' ? { w: 470, h: 80 } : toast === 'notif' ? { w: 410, h: 80 } : { w: 340, h: 54 };
   return { w: 250, h: 38 };
 }
 
@@ -81,6 +81,12 @@ myland.on('state:tuning', tn => {
 myland.on('island:hover', inside => {
   pointerInside = inside;
   if (!inside && composeKey) return;          // набираємо відповідь — не згортаємось
+  // сповіщення про оновлення не розгортаємо при наведенні — щоб можна було натиснути його кнопки
+  if (toast === 'update') {
+    clearTimeout(toastTimer);
+    if (!inside) toastTimer = setTimeout(() => { toast = null; setMode(); }, 5000);
+    return;
+  }
   if (inside) {
     clearTimeout(leaveTimer);
     enterTimer = setTimeout(() => {
@@ -99,6 +105,7 @@ myland.on('island:hover', inside => {
     leaveTimer = setTimeout(() => {
       hovered = false;
       tab = 'home';
+      island.classList.remove('vol-open');
       if (notifQueue.length) showNextNotif(); else setMode();
     }, tuning.collapseDelay);
   }
@@ -231,6 +238,7 @@ myland.on('state:media', m => {
   lastTrackKey = key;
   tickProgress();
   updatePalette();
+  renderVolume();
 });
 
 function tickProgress() {
@@ -934,6 +942,109 @@ window.addEventListener('drop', async e => {
   setTab('apps');
   if (appsError) setTimeout(() => { appsError = ''; renderApps(); setMode(); }, 4000);
 });
+
+// ───────── Гучність ─────────
+const prefs = { volTarget: 'app', capsIndicator: true };
+let volTouchedAt = 0;      // поки користувач крутить повзунок, не перебиваємо його значеннями з мосту
+let volLocal = null;
+let volBeforeMute = 0.5;
+function currentVol() {
+  const v = media && media.vol;
+  if (!v) return null;
+  if (prefs.volTarget !== 'master' && typeof v.app === 'number' && v.app >= 0) return { value: v.app, target: 'app' };
+  if (typeof v.master === 'number' && v.master >= 0) return { value: v.master, target: 'master' };
+  return null;
+}
+function showVolume(val) {
+  const pct = Math.round(val * 100);
+  const r = $('#volRange');
+  if (document.activeElement !== r || Date.now() - volTouchedAt > 300) r.value = pct;
+  r.style.setProperty('--p', pct + '%');
+  $('#volVal').textContent = pct + '%';
+  [$('#volBtn'), $('#volMute')].forEach(b => {
+    b.classList.toggle('vol-zero', pct === 0);
+    b.classList.toggle('vol-low', pct > 0 && pct < 40);
+  });
+}
+function renderVolume() {
+  const cv = currentVol();
+  $('#volBtn').classList.toggle('hidden', !cv);
+  if (!cv) { island.classList.remove('vol-open'); return; }
+  $('#volBtn').title = cv.target === 'app'
+    ? t('Гучність: {app}', { app: prettyApp(media.app) || t('програма') })
+    : t('Гучність системи');
+  if (Date.now() - volTouchedAt < 1500 && volLocal !== null) { showVolume(volLocal); return; }
+  showVolume(cv.value);
+}
+function applyVolume(val) {
+  val = Math.max(0, Math.min(1, val));
+  volLocal = val;
+  volTouchedAt = Date.now();
+  showVolume(val);
+  myland.setVolume(val);
+}
+$('#volBtn').addEventListener('click', e => { e.stopPropagation(); island.classList.toggle('vol-open'); renderVolume(); });
+$('#volRange').addEventListener('input', e => { e.stopPropagation(); applyVolume(Number(e.target.value) / 100); });
+$('#volMute').addEventListener('click', e => {
+  e.stopPropagation();
+  const cur = volLocal !== null && Date.now() - volTouchedAt < 1500 ? volLocal : (currentVol() || { value: 0 }).value;
+  if (cur > 0) { volBeforeMute = cur; applyVolume(0); } else applyVolume(volBeforeMute || 0.5);
+});
+// коліщатко миші над блоком музики — гучність ±5%
+let volHideTimer = null;
+$('.e-media').addEventListener('wheel', e => {
+  const cv = currentVol();
+  if (!cv) return;
+  e.preventDefault();
+  const base = volLocal !== null && Date.now() - volTouchedAt < 1500 ? volLocal : cv.value;
+  applyVolume(Math.round((base + (e.deltaY < 0 ? 0.05 : -0.05)) * 100) / 100);
+  if (!island.classList.contains('vol-open')) {
+    island.classList.add('vol-open');
+    clearTimeout(volHideTimer);
+    volHideTimer = setTimeout(() => island.classList.remove('vol-open'), 2500);
+  } else clearTimeout(volHideTimer);
+}, { passive: false });
+
+// ───────── Caps Lock ─────────
+let capsState = false;
+function renderCaps() {
+  const show = capsState && prefs.capsIndicator;
+  $('.caps-badge').classList.toggle('hidden', !show);
+  $$('.lang-badge').forEach(b => b.classList.toggle('caps-on', !!show));
+}
+myland.on('state:caps', c => {
+  capsState = !!c.on;
+  renderCaps();
+  if (c.changed && prefs.capsIndicator && !hovered && toast !== 'notif' && !(typeof call !== 'undefined' && call)) {
+    $('.t-code').textContent = '⇪';
+    $('.t-name').textContent = capsState ? t('Caps Lock увімкнено') : t('Caps Lock вимкнено');
+    showToast('caps', 1300);
+  }
+});
+myland.on('state:prefs', p => {
+  Object.assign(prefs, p || {});
+  renderCaps();
+  renderVolume();
+});
+
+// ───────── Оновлення ─────────
+myland.on('update:notify', n => {
+  if (!n || !n.version) return;
+  const title = n.kind === 'installed' ? t('Atoll оновлено до версії {v}', { v: n.version })
+    : n.kind === 'downloaded' ? t('Оновлення {v} готове', { v: n.version })
+    : t('Доступна нова версія Atoll {v}', { v: n.version });
+  const sub = n.kind === 'installed' ? t('Подивіться, що змінилося')
+    : n.kind === 'downloaded' ? t('Встановиться після перезапуску')
+    : t('Завантажується у фоні…');
+  $('.tu-title').textContent = title;
+  $('.tu-sub').textContent = sub;
+  $('#tuInstall').classList.toggle('hidden', n.kind !== 'downloaded');
+  if (hovered || (typeof call !== 'undefined' && call)) return;   // не перебиваємо розгорнутий острівець і дзвінок
+  showToast('update', 12000);
+});
+$('#tuNotes').addEventListener('click', e => { e.stopPropagation(); toast = null; setMode(); myland.openSettings('whatsnew'); });
+$('#tuInstall').addEventListener('click', e => { e.stopPropagation(); myland.updateInstall(); });
+$('#tuClose').addEventListener('click', e => { e.stopPropagation(); clearTimeout(toastTimer); toast = null; setMode(); });
 
 myland.on('state:platform', p => {
   if (p.platform !== 'win32') $$('.lang-badge').forEach(b => b.classList.add('hidden'));

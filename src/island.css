@@ -269,6 +269,8 @@ html, body {
 /* сповіщення-тост */
 .island.toast[data-toast="notif"] { width: 410px; height: 80px; border-radius: 28px; }
 .island[data-toast="notif"] .v-toast { width: 410px; height: 80px; }
+.island.toast[data-toast="update"] { width: 470px; height: 80px; border-radius: 28px; }
+.island[data-toast="update"] .v-toast { width: 470px; height: 80px; }
 .t-notif {
   position: absolute; inset: 0;
   display: none; align-items: center; gap: 12px;
@@ -560,3 +562,66 @@ html, body {
 /* праворуч у розгорнутому вигляді — сітка 2×2: мова, програми / сповіщення, налаштування */
 .e-side { display: grid; grid-template-columns: 30px 30px; grid-auto-rows: 30px; gap: 2px; align-items: center; justify-items: center; }
 .e-side .e-side-row { display: contents; }
+
+/* ───────── Гучність ───────── */
+.e-volume {
+  display: none; align-items: center; gap: 8px; margin-top: 7px; height: 15px;
+}
+.island.vol-open .e-progress { display: none; }
+.island.vol-open .e-volume { display: flex; }
+.vol-ico {
+  border: 0; background: transparent; color: var(--dim); padding: 0; cursor: pointer;
+  display: inline-flex; width: 18px; height: 18px; align-items: center; justify-content: center;
+}
+.vol-ico:hover { color: var(--fg); }
+.vol-ico svg { width: 16px; height: 16px; }
+svg.i-vol .mx { display: none; }
+.vol-zero svg.i-vol .w1, .vol-zero svg.i-vol .w2 { display: none; }
+.vol-zero svg.i-vol .mx { display: inline; }
+.vol-low svg.i-vol .w2 { display: none; }
+#volRange {
+  -webkit-appearance: none; appearance: none; flex: 1; height: 4px; border-radius: 2px; outline: none; cursor: pointer;
+  background: linear-gradient(to right, var(--accent) 0 var(--p, 50%), var(--faint) var(--p, 50%) 100%);
+}
+#volRange::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 12px; height: 12px; border-radius: 50%; background: var(--fg);
+  box-shadow: 0 1px 4px rgba(0,0,0,.4); transition: transform .1s;
+}
+#volRange:hover::-webkit-slider-thumb { transform: scale(1.2); }
+.vol-val { font-size: 11px; color: var(--dim); width: 32px; text-align: right; font-variant-numeric: tabular-nums; }
+.vol-btn { width: 32px; height: 32px; color: var(--dim); }
+.vol-btn:hover { color: var(--fg); }
+.island.vol-open .vol-btn { color: var(--accent); background: var(--faint); }
+.vol-btn.hidden { display: none !important; }
+
+/* ───────── Caps Lock ───────── */
+.caps-badge {
+  height: 20px; min-width: 20px; padding: 0 5px; border-radius: 6px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--accent); color: #000; font-size: 13px; font-weight: 800;
+}
+.caps-badge.hidden { display: none !important; }
+.lang-badge.caps-on { box-shadow: inset 0 0 0 1.5px var(--accent); }
+.island[data-toast="caps"] .t-lang { display: flex; }
+
+/* ───────── Сповіщення про оновлення ───────── */
+.t-update {
+  position: absolute; inset: 0; display: none; align-items: center; gap: 10px; padding: 0 12px 0 14px;
+}
+.island[data-toast="update"] .t-update { display: flex; }
+.tu-logo { width: 40px; height: 40px; flex: none; filter: drop-shadow(0 4px 10px rgba(34,211,238,.25)); }
+.tu-text { flex: 1; min-width: 0; }
+.tu-title { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tu-sub { font-size: 11.5px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tu-btn {
+  flex: none; border: 0; border-radius: 10px; padding: 7px 10px; cursor: pointer;
+  background: var(--faint); color: var(--fg); font: inherit; font-size: 12px; font-weight: 600;
+}
+.tu-btn:hover { filter: brightness(1.2); }
+.tu-btn.primary { background: var(--accent); color: #000; }
+.tu-btn.hidden { display: none; }
+.tu-x { flex: none; border: 0; background: transparent; color: var(--dim); cursor: pointer; font-size: 13px; padding: 4px; }
+.tu-x:hover { color: var(--fg); }
+
+.island[data-toast="caps"] .t-globe { display: none; }
+.island[data-toast="caps"] .t-code { font-size: 22px; }

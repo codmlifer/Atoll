@@ -1,4 +1,7 @@
-# Збірка і публікація Atoll у GitHub Releases при пуші тега v*, напр.: git tag v1.0.1 && git push --tags
+# Збірка й публікація Atoll у GitHub Releases при пуші тега v*.
+# Випуск:  npm version minor   (або patch / major)
+#          git push --follow-tags
+# Опис релізу береться з CHANGELOG.md (секція версії) — див. build/release-notes.js і RELEASING.md.
 name: Release
 
 on:
@@ -6,7 +9,7 @@ on:
     tags: ['v*']
 
 permissions:
-  contents: write   # потрібно, щоб створити реліз і завантажити файли
+  contents: write   # створити реліз і завантажити файли
 
 jobs:
   release:
@@ -21,7 +24,14 @@ jobs:
 
       - run: npm ci
 
-      - name: Build & publish
-        run: npx electron-builder --win --publish always
+      - name: Перевірити, що версія в package.json збігається з тегом
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          PKG=$(node -p "require('./package.json').version")
+          if [ "$TAG" != "$PKG" ]; then echo "Тег v$TAG не збігається з версією $PKG у package.json"; exit 1; fi
+
+      - name: Build & publish (опис релізу — з CHANGELOG.md)
+        run: npm run release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

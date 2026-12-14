@@ -37,6 +37,7 @@
           <span class="c-bell-n">0</span>
         </span>
         <span class="c-time">--:--</span>
+        <span class="caps-badge hidden" title="Caps Lock">⇪</span>
         <span class="lang-badge c-lang">--</span>
       </div>
     </div>
@@ -57,6 +58,16 @@
           <div class="t-artist"></div>
         </div>
         <div class="eq"><i></i><i></i><i></i><i></i></div>
+      </div>
+      <div class="t-update" id="tUpdate">
+        <img class="tu-logo" src="../assets/icon.png" alt="">
+        <div class="tu-text">
+          <div class="tu-title"></div>
+          <div class="tu-sub"></div>
+        </div>
+        <button class="tu-btn" id="tuNotes">Що нового</button>
+        <button class="tu-btn primary hidden" id="tuInstall" title="Перезапустити й встановити">Оновити</button>
+        <button class="tu-x" id="tuClose" title="Закрити">✕</button>
       </div>
       <div class="t-notif" id="tNotif">
         <div class="tn-icon"><img alt=""><span class="tn-letter"></span></div>
@@ -128,8 +139,14 @@
             <div class="bar"><div class="fill"></div></div>
             <span class="e-dur">0:00</span>
           </div>
+          <div class="e-volume">
+            <button class="vol-ico" id="volMute" title="Вимкнути / увімкнути звук"><svg class="i-vol" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor" stroke="none"/><path class="w1" d="M15.5 9.2a4 4 0 0 1 0 5.6"/><path class="w2" d="M18 6.8a7.5 7.5 0 0 1 0 10.4"/><path class="mx" d="M16 9.5l5 5M21 9.5l-5 5"/></svg></button>
+            <input type="range" id="volRange" min="0" max="100" step="1" value="50">
+            <span class="vol-val" id="volVal">50%</span>
+          </div>
         </div>
         <div class="e-controls">
+          <button class="btn vol-btn" id="volBtn" title="Гучність"><svg class="i-vol" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor" stroke="none"/><path class="w1" d="M15.5 9.2a4 4 0 0 1 0 5.6"/><path class="w2" d="M18 6.8a7.5 7.5 0 0 1 0 10.4"/><path class="mx" d="M16 9.5l5 5M21 9.5l-5 5"/></svg></button>
           <button class="btn" data-cmd="prev" title="Попередній">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg>
           </button>

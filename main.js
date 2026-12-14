@@ -40,6 +40,8 @@ const DEFAULTS = {
   opacity: 100,             // непрозорість фону острівця, %
   musicStyle: 'full',       // off | colors | full
   coverOnline: true,        // шукати обкладинку в інтернеті, якщо плеєр її не передає
+  volTarget: 'app',         // регулятор гучності: app — програма, що грає; master — уся система
+  capsIndicator: true,      // показувати Caps Lock
   uiLang: 'uk',             // uk | ru | en
   tuning: {                 // тонкі налаштування
     hoverDelay: 80,         // мс до розгортання при наведенні
@@ -338,6 +340,8 @@ function buildTrayMenu() {
     { label: t('Оновити погоду'), click: () => scheduleWeather(0) },
     { label: t('Очистити історію сповіщень'), click: () => { notifHistory = []; saveNotifs(); broadcastNotifs(); } },
     { type: 'separator' },
+    ...(['available', 'downloading', 'downloaded'].includes(up.status)
+      ? [{ label: t('Що нового у версії {v}', { v: up.version }), click: () => openSettings('whatsnew') }] : []),
     up.status === 'downloaded'
       ? { label: t('Встановити оновлення {v} і перезапустити', { v: up.version }), click: () => updater.install() }
       : { label: t('Перевірити оновлення'), enabled: !['dev', 'not-configured', 'unavailable'].includes(up.status), click: () => updater.check() },
@@ -364,7 +368,8 @@ function settingsPayload() {
 
 function updateSettings(patch) {
   const allowed = ['displayId', 'alwaysOnTop', 'offsetY', 'autoStart', 'city',
-    'theme', 'accent', 'opacity', 'musicStyle', 'notifications', 'uiLang', 'tuning', 'coverOnline'];
+    'theme', 'accent', 'opacity', 'musicStyle', 'notifications', 'uiLang', 'tuning', 'coverOnline',
+    'volTarget', 'capsIndicator'];
   const clean = {};
   for (const k of allowed) if (patch && k in patch) clean[k] = patch[k];
   if ('offsetY' in clean) clean.offsetY = Math.max(0, Math.min(80, Number(clean.offsetY) || 0));
@@ -386,6 +391,8 @@ function updateSettings(patch) {
   }
   if ('uiLang' in clean && !I18N.LANGS.some(l => l.id === clean.uiLang)) delete clean.uiLang;
   if ('coverOnline' in clean) clean.coverOnline = !!clean.coverOnline;
+  if ('volTarget' in clean) clean.volTarget = clean.volTarget === 'master' ? 'master' : 'app';
+  if ('capsIndicator' in clean) clean.capsIndicator = !!clean.capsIndicator;
   if ('tuning' in clean) {
     const tn = { ...settings.tuning, ...(clean.tuning || {}) };
     const lim = (v, a, b, d) => Math.max(a, Math.min(b, Math.round(Number(v)) || d));
@@ -411,6 +418,7 @@ function updateSettings(patch) {
   if ('autoStart' in clean) applyAutoStart();
   if ('city' in clean) scheduleWeather(0);
   if (['theme', 'accent', 'opacity', 'musicStyle'].some(k => k in clean)) sendTheme();
+  if ('volTarget' in clean || 'capsIndicator' in clean) sendPrefs();
   if ('notifications' in clean) broadcastNotifs();
   if ('tuning' in clean) applyTuning(patch.tuning || {});
   if ('uiLang' in clean) applyLanguage();
@@ -529,6 +537,7 @@ let notifFailures = 0;
 
 // ───────────────────────── Стан: мова, медіа, погода ─────────────────────────
 const busy = { lang: false, media: false, notifs: false };
+let capsOn = null;
 let lastLang = null;
 let media = { ok: false };
 let lastCover = null;
@@ -576,6 +585,12 @@ function send(channel, data) {
   if (islandWin && !islandWin.isDestroyed()) islandWin.webContents.send(channel, data);
 }
 
+// дрібні параметри острівця, що не стосуються теми
+function sendPrefs() {
+  send('state:prefs', { volTarget: settings.volTarget, capsIndicator: settings.capsIndicator !== false });
+  if (capsOn !== null) send('state:caps', { on: capsOn, changed: false });
+}
+
 function sendTheme() {
   send('state:theme', {
     theme: settings.theme,
@@ -590,7 +605,14 @@ async function pollLang() {
   busy.lang = true;
   const r = await native.request('lang');
   busy.lang = false;
-  if (!r || !r.id || !r.code) return;
+  if (!r) return;
+  // Caps Lock: сповіщаємо лише про зміну стану
+  if (typeof r.caps === 'boolean' && r.caps !== capsOn) {
+    const changed = capsOn !== null;
+    capsOn = r.caps;
+    send('state:caps', { on: capsOn, changed });
+  }
+  if (!r.id || !r.code) return;
   if (!lastLang || lastLang.id !== r.id) {
     const changed = !!lastLang;
     lastLang = r;
@@ -651,13 +673,31 @@ async function pollMedia() {
       updated: Number(r.updated) || 0,
       receivedAt: Date.now(),
       cover: lastCover,
-      coverSource
+      coverSource,
+      vol: r.vol || null
     };
   } else {
     media = { ok: false };
   }
   send('state:media', media);
 }
+
+// Гучність: окремої програми, що грає (якщо знайдено її аудіосесію), або системна
+let volBusy = false, volPending = null;
+async function setVolume(v) {
+  volPending = Math.max(0, Math.min(1, Number(v) || 0));
+  if (volBusy) return;                       // під час перетягування повзунка надсилаємо лише останнє значення
+  volBusy = true;
+  while (volPending !== null) {
+    const val = volPending; volPending = null;
+    const r = await native.request('setvol ' + JSON.stringify({ t: settings.volTarget === 'master' ? 'master' : 'app', v: val }));
+    if (r && media.ok) {
+      media = { ...media, vol: { ...(media.vol || {}), [r.target === 'app' ? 'app' : 'master']: val, target: r.target } };
+    }
+  }
+  volBusy = false;
+}
+ipcMain.on('media:volume', (_e, v) => setVolume(v));
 
 async function mediaCommand(cmd) {
   if (!['toggle', 'next', 'prev'].includes(cmd)) return;
@@ -1390,6 +1430,59 @@ ipcMain.handle('app:info', () => ({
   update: updater.getState()
 }));
 ipcMain.handle('update:check', () => updater.check());
+
+// ───── «Що нового» ─────
+const verCmp = (a, b) => {
+  const pa = String(a).split('.').map(n => parseInt(n, 10) || 0), pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+  return 0;
+};
+const notesCache = new Map();
+// нотатки конкретної версії з GitHub (тіло релізу — Markdown із CHANGELOG)
+async function fetchReleaseNotes(version) {
+  if (notesCache.has(version)) return notesCache.get(version);
+  const repo = updater.getRepo();
+  if (!repo) return null;
+  try {
+    const res = await net.fetch(`https://api.github.com/repos/${repo.owner}/${repo.repo}/releases/tags/v${version}`,
+      { headers: { 'User-Agent': 'Atoll', Accept: 'application/vnd.github+json' } });
+    if (!res.ok) { log('нотатки релізу: GitHub відповів', res.status); return null; }
+    const j = await res.json();
+    const out = { version, notes: j.body || '', format: 'md', date: j.published_at || null, url: j.html_url || null };
+    notesCache.set(version, out);
+    return out;
+  } catch (e) { log('нотатки релізу:', e.message); return null; }
+}
+// what: 'update' — доступна/завантажена версія; 'current' — встановлена
+ipcMain.handle('update:notes', async (_e, what) => {
+  const st = updater.getState();
+  const inf = updater.getInfo();
+  if (what !== 'current' && inf) {
+    const res = { ...inf, kind: st.status, current: app.getVersion() };
+    if (!res.notes) {                     // фід GitHub інколи без тексту — беремо з API
+      const n = await fetchReleaseNotes(inf.version);
+      if (n) Object.assign(res, { notes: n.notes, format: n.format, url: n.url });
+    }
+    return res;
+  }
+  const cur = await fetchReleaseNotes(app.getVersion());
+  return cur ? { ...cur, kind: 'current', current: app.getVersion() }
+             : { version: app.getVersion(), notes: '', format: 'md', kind: 'current', current: app.getVersion() };
+});
+const repoReleasesUrl = () => { const r = updater.getRepo(); return r ? `https://github.com/${r.owner}/${r.repo}/releases` : null; };
+ipcMain.handle('update:releases-url', () => repoReleasesUrl());
+
+// після оновлення: один раз показуємо «Atoll оновлено до X» з посиланням на «Що нового»
+function checkJustUpdated() {
+  const cur = app.getVersion();
+  const prev = settings.lastRunVersion;
+  settings.lastRunVersion = cur;
+  saveSettings();
+  if (prev && verCmp(cur, prev) > 0) {
+    log('Atoll оновлено:', prev, '→', cur);
+    setTimeout(() => send('update:notify', { kind: 'installed', version: cur, from: prev }), 5000);
+  }
+}
 ipcMain.on('update:install', () => updater.install());
 ipcMain.on('app:open-data', () => require('electron').shell.openPath(app.getPath('userData')));
 ipcMain.on('app:open-log', () => require('electron').shell.openPath(logFile()));
@@ -1400,7 +1493,7 @@ ipcMain.on('app:open-url', (_e, url) => {
 });
 ipcMain.handle('app:reset', () => {
   // скидаємо лише налаштування; історію сповіщень і сесію Telegram не чіпаємо
-  const keep = { city: settings.city, favorites: settings.favorites, autoStart: settings.autoStart, runKeyMigrated: settings.runKeyMigrated };
+  const keep = { city: settings.city, favorites: settings.favorites, autoStart: settings.autoStart, runKeyMigrated: settings.runKeyMigrated, lastRunVersion: settings.lastRunVersion };
   settings = { ...DEFAULTS, ...keep, notifications: { ...DEFAULTS.notifications }, tuning: { ...DEFAULTS.tuning } };
   saveSettings();
   I18N.setLang(settings.uiLang);
@@ -1512,6 +1605,7 @@ function recoverAfterWake(reason) {
 }
 ipcMain.on('island:ready', () => {
   sendTheme();
+  sendPrefs();
   send('fav:list', favPayload());
   sendTuning();
   if (currentCall) send('call:state', { ...currentCall, icon: appIcons[currentCall.iconKey] || null });
@@ -1536,12 +1630,18 @@ app.whenReady().then(() => {
   I18N.setLang(settings.uiLang);
   syncAutoStart();
   loadFavIcons();
+  checkJustUpdated();
   setTimeout(refreshFavoriteIcons, 4000);
   loadNotifs();
   createIsland();
   initTelegramApi();
   updater.init({
     log,
+    onNotify: n => {
+      log('оновлення:', n.kind, n.version);
+      send('update:notify', n);
+      buildTrayMenu();
+    },
     onState: st => {
       buildTrayMenu();
       if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send('update:state', st);

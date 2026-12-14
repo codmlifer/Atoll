@@ -283,6 +283,31 @@
     .sa-row:hover .sa-add { opacity:1; }
     .sa-row.added .sa-add { opacity:1; color:var(--dim); }
     .modal-empty { color:var(--dim); font-size:13px; text-align:center; padding:40px 20px; }
+
+    /* ───────── Сегментовані кнопки ───────── */
+    .segbtns { display:flex; background:#141418; border:1px solid var(--line); border-radius:10px; padding:3px; gap:2px; flex:none; }
+    .segbtns button { border:0; background:transparent; color:var(--dim); font:inherit; font-size:12.5px; padding:6px 11px; border-radius:7px; cursor:pointer; white-space:nowrap; }
+    .segbtns button.sel { background:#2a2a32; color:var(--fg); box-shadow:0 0 0 1px var(--accent) inset; }
+
+    /* ───────── Що нового ───────── */
+    .notes-box { width:min(620px,100%); height:min(600px,100%); }
+    .notes-head { display:flex; align-items:center; gap:14px; padding:18px 20px 14px; border-bottom:1px solid var(--line); }
+    .notes-head img { width:46px; height:46px; }
+    .notes-title { font-size:18px; font-weight:700; }
+    .notes-sub { color:var(--dim); font-size:12px; margin-top:2px; }
+    .notes-body { flex:1; overflow-y:auto; padding:14px 22px 18px; font-size:13.5px; line-height:1.6; user-select:text; }
+    .notes-body::-webkit-scrollbar { width:12px; }
+    .notes-body::-webkit-scrollbar-thumb { background:rgba(255,255,255,.10); border-radius:8px; border:4px solid transparent; background-clip:padding-box; }
+    .notes-body h1, .notes-body h2, .notes-body h3, .notes-body h4 { font-size:14.5px; margin:16px 0 6px; color:var(--fg); }
+    .notes-body h1:first-child, .notes-body h2:first-child, .notes-body h3:first-child { margin-top:2px; }
+    .notes-body ul, .notes-body ol { margin:4px 0 8px 20px; }
+    .notes-body li { margin:3px 0; color:#d6d6dc; }
+    .notes-body p { margin:6px 0; color:#d6d6dc; }
+    .notes-body code { font-family:Consolas,monospace; font-size:12px; background:#24242a; border:1px solid var(--line); border-radius:5px; padding:0 5px; }
+    .notes-body a { color:var(--accent); }
+    .notes-empty { color:var(--dim); text-align:center; padding:40px 10px; }
+    .notes-foot { display:flex; align-items:center; gap:8px; padding:12px 16px; border-top:1px solid var(--line); }
+    .notes-foot a { color:var(--accent); font-size:12.5px; text-decoration:none; }
   </style>
 </head>
 <body>
@@ -541,6 +566,17 @@
         <input type="range" id="offset" min="0" max="80" step="1"><span class="val" id="offsetVal">0 px</span>
       </div>
     </div>
+    <div class="row">
+      <div>Регулятор гучності<div class="hint">Що змінює повзунок гучності в острівці (кнопка з динаміком або коліщатко миші над музикою)</div></div>
+      <div class="segbtns" id="volTarget">
+        <button data-v="app">Програма, що грає</button>
+        <button data-v="master">Уся система</button>
+      </div>
+    </div>
+    <div class="row">
+      <div>Показувати Caps Lock<div class="hint">Значок ⇪ поруч із мовою і коротке сповіщення при перемиканні</div></div>
+      <label class="switch"><input type="checkbox" id="capsIndicator"><span></span></label>
+    </div>
   </div>
       </section>
       <section id="sec-weather">
@@ -569,6 +605,7 @@
     <div class="row">
       <div>Оновлення через GitHub<div class="hint" id="updStatus">…</div></div>
       <div style="display:flex;gap:6px">
+        <button class="ghost" id="updNotes">Що нового</button>
         <button class="ghost" id="updCheck">Перевірити</button>
         <button class="ghost primary hidden" id="updInstall">Встановити й перезапустити</button>
       </div>
@@ -635,6 +672,25 @@
         <div class="end-space"></div>
       </div>
     </main>
+  </div>
+
+  <div class="modal hidden" id="notesModal">
+    <div class="modal-box notes-box">
+      <div class="notes-head">
+        <img src="../assets/icon512.png" alt="">
+        <div>
+          <div class="notes-title" id="notesTitle"></div>
+          <div class="notes-sub" id="notesSub"></div>
+        </div>
+      </div>
+      <div class="notes-body" id="notesBody"></div>
+      <div class="notes-foot">
+        <a href="#" id="notesAll">Усі випуски на GitHub</a>
+        <span style="flex:1"></span>
+        <button class="ghost" id="notesClose">Закрити</button>
+        <button class="ghost primary hidden" id="notesInstall">Встановити й перезапустити</button>
+      </div>
+    </div>
   </div>
 
   <div class="modal hidden" id="startModal">
