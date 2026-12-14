@@ -442,7 +442,7 @@ function applyLanguage() {
   }
 }
 
-let langTimer = null, notifTimer = null;
+let langTimer = null, notifTimer = null, cursorTimer = null, mediaTimer = null, tgTimer = null;
 function restartPollers() {
   if (!IS_WIN) return;
   clearInterval(langTimer); clearInterval(notifTimer);
@@ -496,6 +496,9 @@ class NativeBridge {
       }
     });
     this.proc.stderr.on('data', d => console.error('[native]', d.toString().trim()));
+    // Помилки запису в stdin (процес уже завершується) приходять подією, а не винятком —
+    // без обробника Node показує «Uncaught Exception: write after end».
+    this.proc.stdin.on('error', e => log(`native[${this.mode}]: stdin`, e.code || e.message));
     this.proc.on('error', e => console.error('[native] spawn error', e));
     log(`native[${this.mode}]: міст запущено`);
     this.proc.on('exit', code => {
@@ -507,7 +510,8 @@ class NativeBridge {
   }
   request(cmd, timeout = 15000) {
     return new Promise(resolve => {
-      if (!this.proc) return resolve(null);
+      const stdin = this.proc && this.proc.stdin;
+      if (this.stopped || !stdin || stdin.destroyed || stdin.writableEnded) return resolve(null);
       const p = { resolve };
       // Якщо відповідь зависла — перезапускаємо процес, щоб не зсунулась черга
       p.timer = setTimeout(() => { if (this.proc) this.proc.kill(); }, timeout);
@@ -522,7 +526,10 @@ class NativeBridge {
   }
   stop() {
     this.stopped = true;
-    if (this.proc) { try { this.proc.stdin.end(); this.proc.kill(); } catch {} }
+    const proc = this.proc;
+    this.proc = null;
+    this.queue.splice(0).forEach(p => { clearTimeout(p.timer); p.resolve(null); });
+    if (proc) { try { proc.stdin.end(); proc.kill(); } catch {} }
   }
 }
 
@@ -1660,16 +1667,16 @@ app.whenReady().then(() => {
   screen.on('display-removed', onDisplaysChanged);
   screen.on('display-metrics-changed', onDisplaysChanged);
 
-  setInterval(pollCursor, 50);
+  cursorTimer = setInterval(pollCursor, 50);
   powerMonitor.on('resume', () => recoverAfterWake('resume'));
   powerMonitor.on('unlock-screen', () => recoverAfterWake('unlock-screen'));
   if (IS_WIN) {
     native.start();
     notifBridge.start();
     restartPollers();
-    setInterval(pollMedia, 1500);
+    mediaTimer = setInterval(pollMedia, 1500);
     setTimeout(pollTelegram, 3000);
-    setInterval(pollTelegram, 10000);
+    tgTimer = setInterval(pollTelegram, 10000);
   }
   scheduleWeather(500);
 });
@@ -1677,7 +1684,10 @@ app.whenReady().then(() => {
 app.on('second-instance', openSettings);
 app.on('window-all-closed', () => { /* острівець живе у треї */ });
 app.on('before-quit', () => {
-  clearInterval(topmostTimer);
+  // Спершу зупиняємо всі опитування, щоб ніхто не писав у міст, який закривається
+  // (інакше під час «Оновити» → quitAndInstall вилітало «write after end»).
+  [topmostTimer, langTimer, notifTimer, cursorTimer, mediaTimer, tgTimer].forEach(clearInterval);
+  clearTimeout(weatherTimer);
   native.stop();
   notifBridge.stop();
 });
