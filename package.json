@@ -1,7 +1,7 @@
 {
   "name": "atoll",
   "productName": "Atoll",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Atoll — динамічний острів для Windows: музика, погода, сповіщення, Telegram",
   "main": "main.js",
   "author": "Володя",
