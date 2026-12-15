@@ -64,6 +64,7 @@ function render(p) {
   state = p;
   const s = p.settings;
   renderLook(s);
+  if (typeof renderCalSettings === 'function') { renderCalSettings(); renderDlSettings(); }
 
   // Монітори
   const box = $('#displays');
@@ -167,6 +168,8 @@ function renderNotif(p) {
   hint.className = 'hint ' + cls;
 
   $('#nEnabled').checked = !!s.enabled;
+  $('#nGroupByApp').checked = !!s.groupByApp;
+  $('#nCompactCounter').checked = s.compactCounter !== false;
   $('#nRemove').checked = !!s.removeFromWindows;
   if (document.activeElement !== $('#nDuration')) $('#nDuration').value = s.duration;
   $('#nDurationVal').textContent = T('{n} с', { n: s.duration });
@@ -777,3 +780,146 @@ $('#updNotes').addEventListener('click', () => {
   openNotes(['available', 'downloading', 'downloaded'].includes(st.status) ? 'update' : 'current');
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') $('#notesModal').classList.add('hidden'); });
+
+// ───────── Календар ─────────
+let calStatus = { feeds: [] };
+const CAL_COLORS = ['#60a5fa', '#f472b6', '#34d399', '#fbbf24', '#a78bfa', '#f87171', '#22d3ee', '#fb923c'];
+const calCfg = () => (state && state.settings.calendar) || { feeds: [], leadMin: 10, compactNext: true, compactWindow: 60 };
+const saveCal = patch => myland.setSettings({ calendar: { ...calCfg(), ...patch } }).then(render);
+const agoFmt = ms => new Date(ms).toLocaleString(I18N.locale(), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+function hideUrl(u) {
+  try { const x = new URL(u.replace(/^webcal:/i, 'https:')); return x.host + (x.pathname.length > 18 ? x.pathname.slice(0, 18) + '…' : x.pathname); }
+  catch { return u.slice(0, 40); }
+}
+function renderCalSettings() {
+  const c = calCfg();
+  const box = $('#calFeeds');
+  box.innerHTML = '';
+  if (!c.feeds.length) {
+    const d = document.createElement('div');
+    d.className = 'none';
+    d.textContent = T('Календарів ще немає. Вставте посилання iCal нижче — як його знайти, розказано в інструкції.');
+    box.appendChild(d);
+  }
+  c.feeds.forEach((f, i) => {
+    const st = (calStatus.feeds || []).find(x => x.id === f.id) || {};
+    const row = document.createElement('div');
+    row.className = 'cal-feed';
+    row.innerHTML = `<input type="color" title="${T('Колір')}"><div class="cf-text"><div class="cf-name"></div><div class="cf-sub"></div></div>
+      <label class="switch" title="${T('Показувати')}"><input type="checkbox"><span></span></label>
+      <button class="icon-x" title="${T('Видалити')}">×</button>`;
+    const col = row.querySelector('input[type=color]');
+    col.value = f.color;
+    col.addEventListener('change', () => saveCal({ feeds: c.feeds.map(x => x.id === f.id ? { ...x, color: col.value } : x) }));
+    row.querySelector('.cf-name').textContent = f.name || st.name || hideUrl(f.url);
+    const sub = row.querySelector('.cf-sub');
+    if (!f.enabled) { sub.textContent = T('Вимкнено'); }
+    else if (st.error) { sub.textContent = T('Помилка: {e}', { e: st.error }); sub.className = 'cf-sub bad'; }
+    else if (st.fetchedAt) { sub.textContent = T('Подій: {n} · оновлено {t}', { n: st.count, t: agoFmt(st.fetchedAt) }); sub.className = 'cf-sub ok'; }
+    else sub.textContent = T('Завантаження…');
+    sub.title = f.url.replace(/(private|secret)[^/]*/i, '…');
+    const en = row.querySelector('.switch input');
+    en.checked = f.enabled;
+    en.addEventListener('change', () => saveCal({ feeds: c.feeds.map(x => x.id === f.id ? { ...x, enabled: en.checked } : x) }));
+    const del = row.querySelector('.icon-x');
+    del.addEventListener('click', () => {
+      if (del.dataset.confirm !== '1') { del.dataset.confirm = '1'; del.textContent = T('Видалити?'); setTimeout(() => { del.dataset.confirm = ''; del.textContent = '×'; }, 2500); return; }
+      saveCal({ feeds: c.feeds.filter(x => x.id !== f.id) });
+    });
+    box.appendChild(row);
+  });
+  if (document.activeElement !== $('#calLead')) $('#calLead').value = String(c.leadMin);
+  $('#calCompact').checked = c.compactNext !== false;
+  if (document.activeElement !== $('#calWindow')) $('#calWindow').value = c.compactWindow;
+  $('#calWindowVal').textContent = T('{n} хв', { n: c.compactWindow });
+  $('#calWindow').disabled = c.compactNext === false;
+}
+function calMsg(text, cls) {
+  const m = $('#calAddMsg');
+  m.textContent = text;
+  m.className = 'cal-addmsg ' + (cls || '');
+  m.classList.toggle('hidden', !text);
+}
+$('#calAddBtn').addEventListener('click', async () => {
+  const url = $('#calUrl').value.trim();
+  if (!url) { calMsg(T('Вставте посилання на календар'), 'bad'); $('#calUrl').focus(); return; }
+  const c = calCfg();
+  if (c.feeds.some(f => f.url === url)) { calMsg(T('Цей календар уже додано'), 'bad'); return; }
+  const btn = $('#calAddBtn');
+  btn.disabled = true;
+  calMsg(T('Перевіряю посилання…'), '');
+  const r = await myland.calTest(url);
+  btn.disabled = false;
+  if (!r.ok) { calMsg(T('Не вдалося відкрити календар: {e}', { e: r.error }), 'bad'); return; }
+  const name = $('#calName').value.trim() || r.name || '';
+  const color = CAL_COLORS[c.feeds.length % CAL_COLORS.length];
+  await saveCal({ feeds: [...c.feeds, { id: 'c' + Date.now().toString(36), name, url, color, enabled: true }] });
+  $('#calUrl').value = ''; $('#calName').value = '';
+  calMsg(T('Додано: подій у календарі — {n}', { n: r.count }), 'ok');
+  setTimeout(() => calMsg(''), 5000);
+});
+$('#calUrl').addEventListener('keydown', e => { if (e.key === 'Enter') $('#calAddBtn').click(); });
+$('#calLead').addEventListener('change', e => saveCal({ leadMin: Number(e.target.value) }));
+$('#calCompact').addEventListener('change', e => saveCal({ compactNext: e.target.checked }));
+let calWinT;
+$('#calWindow').addEventListener('input', e => {
+  $('#calWindowVal').textContent = T('{n} хв', { n: e.target.value });
+  clearTimeout(calWinT);
+  calWinT = setTimeout(() => saveCal({ compactWindow: Number(e.target.value) }), 150);
+});
+$('#calRefresh').addEventListener('click', async () => {
+  const b = $('#calRefresh');
+  b.disabled = true; b.textContent = T('Оновлення…');
+  calStatus = await myland.calRefresh();
+  b.disabled = false; b.textContent = T('Оновити календарі');
+  renderCalSettings();
+});
+myland.on('cal:state', p => { calStatus = p || calStatus; renderCalSettings(); });
+myland.calGet().then(p => { calStatus = p || calStatus; renderCalSettings(); });
+
+// ───────── Завантаження ─────────
+let dlDefault = '';
+myland.dlDefaultFolder().then(p => { dlDefault = p || ''; renderDlSettings(); });
+const dlCfg = () => (state && state.settings.downloads) || { enabled: true, folders: [], history: true };
+const saveDl = patch => myland.setSettings({ downloads: { ...dlCfg(), ...patch } }).then(render);
+function renderDlSettings() {
+  const d = dlCfg();
+  $('#dlEnabled').checked = !!d.enabled;
+  $('#dlHistory').checked = d.history !== false;
+  const box = $('#dlFolders');
+  box.innerHTML = '';
+  const list = d.folders.length ? d.folders : [dlDefault];
+  list.forEach(f => {
+    const row = document.createElement('div');
+    row.className = 'dl-folder';
+    const sp = document.createElement('span');
+    sp.textContent = f || T('Системна папка «Завантаження»');
+    sp.title = f;
+    row.appendChild(sp);
+    if (!d.folders.length) {
+      const em = document.createElement('em');
+      em.textContent = T('за замовчуванням');
+      row.appendChild(em);
+    } else {
+      const x = document.createElement('button');
+      x.className = 'icon-x'; x.textContent = '×'; x.title = T('Не стежити');
+      x.addEventListener('click', () => saveDl({ folders: d.folders.filter(p => p !== f) }));
+      row.appendChild(x);
+    }
+    box.appendChild(row);
+  });
+}
+$('#dlEnabled').addEventListener('change', e => saveDl({ enabled: e.target.checked }));
+$('#dlHistory').addEventListener('change', e => saveDl({ history: e.target.checked }));
+$('#dlAddFolder').addEventListener('click', async () => {
+  const p = await myland.dlPickFolder();
+  if (!p) return;
+  const d = dlCfg();
+  const base = d.folders.length ? d.folders : (dlDefault ? [dlDefault] : []);
+  if (!base.includes(p)) saveDl({ folders: [...base, p] });
+});
+
+// ───────── Сповіщення: групування й лічильник ─────────
+$('#nGroupByApp').addEventListener('change', e => myland.setSettings({ notifications: { groupByApp: e.target.checked } }));
+$('#nCompactCounter').addEventListener('change', e => myland.setSettings({ notifications: { compactCounter: e.target.checked } }));

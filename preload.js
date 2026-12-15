@@ -3,7 +3,8 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const CHANNELS = [
   'state:media', 'state:lang', 'state:weather', 'state:platform', 'state:theme',
-  'island:hover', 'settings:changed', 'notif:new', 'notif:history', 'notif:icon', 'tg:state', 'call:state', 'state:tuning', 'update:state', 'fav:list', 'settings:goto', 'fav:icon', 'state:caps', 'state:prefs', 'update:notify'
+  'island:hover', 'settings:changed', 'notif:new', 'notif:history', 'notif:icon', 'tg:state', 'call:state', 'state:tuning', 'update:state', 'fav:list', 'settings:goto', 'fav:icon', 'state:caps', 'state:prefs', 'update:notify',
+  'cal:state', 'cal:alert', 'dl:state', 'dl:done'
 ];
 
 contextBridge.exposeInMainWorld('myland', {
@@ -31,6 +32,23 @@ contextBridge.exposeInMainWorld('myland', {
   notifReadAll: () => ipcRenderer.send('notif:read-all'),
   notifMute: appKey => ipcRenderer.send('notif:mute', appKey),
   notifCheckAccess: () => ipcRenderer.invoke('notif:check-access'),
+  notifClearApp: appKey => ipcRenderer.send('notif:clear-app', appKey),
+  notifReadApp: appKey => ipcRenderer.send('notif:read-app', appKey),
+
+  // календар і нагадування
+  calGet: () => ipcRenderer.invoke('cal:get'),
+  calAddReminder: (text, at) => ipcRenderer.invoke('cal:add-reminder', { text, at }),
+  calRemoveReminder: id => ipcRenderer.send('cal:remove-reminder', id),
+  calSnooze: (key, min) => ipcRenderer.send('cal:snooze', { key, min }),
+  calOpen: url => ipcRenderer.send('cal:open', url),
+  calRefresh: () => ipcRenderer.invoke('cal:refresh'),
+  calTest: url => ipcRenderer.invoke('cal:test', url),
+
+  // завантаження
+  dlOpen: id => ipcRenderer.send('dl:open', id),
+  dlShow: id => ipcRenderer.send('dl:show', id),
+  dlDefaultFolder: () => ipcRenderer.invoke('dl:default-folder'),
+  dlPickFolder: () => ipcRenderer.invoke('dl:pick-folder'),
   tgOpen: target => ipcRenderer.send('tg:open', target),
 
   // прямий міст із Telegram

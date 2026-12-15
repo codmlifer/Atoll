@@ -26,7 +26,9 @@
 | 🎨 **Music-reactive style** | The island's background and accent take colors from the cover; the glow pulses with the genre or mood |
 | 🌤️ **Weather & time** | Weather for your city, clock and date |
 | ⌨️ **Language & Caps Lock** | Current keyboard layout, ⇪ Caps Lock badge and a hint on every switch |
-| 🔔 **Notifications** | Windows notifications appear in the island, with a clearable history |
+| 🔔 **Notifications** | Windows notifications appear in the island, with a history grouped by app and an unread counter |
+| 📅 **Calendar** | Events from Google, Outlook or iCloud, reminders with a “Join” button (Meet, Zoom, Teams), your own reminders |
+| ⬇️ **Downloads** | Browser download progress, plus “Open” / “Folder” buttons when done |
 | ✈️ **Telegram direct** | Instant messages with avatars, replies, read receipts, incoming calls |
 | 🚀 **Favorite apps** | App tiles in the island, launch with one click; add from the Start menu or by drag-and-drop |
 | 🖥️ **Multiple displays** | Choose the screen, top offset, always on top |
@@ -74,6 +76,8 @@ npm run dist:nowine  # the same on Linux/macOS without Wine
 | `main.js` | main process: windows, tray, settings, notifications, updates |
 | `tg.js` | direct Telegram connection (GramJS) |
 | `updater.js` | updates from GitHub Releases |
+| `calendar.js` | iCal parsing and recurring events |
+| `downloads.js` | browser download watcher |
 | `native/bridge.ps1` | bridge to Windows: media, volume, layout, Caps Lock, notifications |
 | `native/icons.ps1` | real app icons |
 | `src/` | island and settings UI, themes, translations |

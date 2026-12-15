@@ -13,17 +13,31 @@ let toastTimer = null;
 let enterTimer = null;
 let leaveTimer = null;
 
-let tab = 'home';             // вкладка розгорнутого вигляду: home | notifs
+let tab = 'home';             // вкладка розгорнутого вигляду: home | notifs | apps | cal
+// тости, які не розгортаються при наведенні й не перебиваються іншими (мають свої кнопки)
+const STICKY = ['update', 'event', 'dldone'];
+let compactW = 250;
+
+// ширина згорнутого острівця росте, коли з'являються лічильники й події
+function measureCompact() {
+  const l = $('.c-left'), r = $('.c-right');
+  const need = Math.ceil(l.scrollWidth + r.scrollWidth + 26 + 16);
+  return Math.max(250, Math.min(420, need));
+}
 
 function currentSize(mode) {
   if (mode === 'call') return { w: 440, h: 84 };
   if (mode === 'expanded') {
-    if (tab === 'notifs') return { w: 500, h: 400 };
+    if (tab === 'notifs' || tab === 'cal') return { w: 500, h: 400 };
     if (tab === 'apps') return { w: 500, h: appsHeight() };
     return { w: 500, h: 190 };
   }
-  if (mode === 'toast') return toast === 'update' ? { w: 470, h: 80 } : toast === 'notif' ? { w: 410, h: 80 } : { w: 340, h: 54 };
-  return { w: 250, h: 38 };
+  if (mode === 'toast') {
+    if (toast === 'update' || toast === 'event' || toast === 'dldone') return { w: 470, h: 80 };
+    if (toast === 'notif' || toast === 'dl') return { w: 410, h: 80 };
+    return { w: 340, h: 54 };
+  }
+  return { w: compactW, h: 38 };
 }
 
 function setMode() {
@@ -31,7 +45,10 @@ function setMode() {
   const mode = ringing ? 'call' : hovered ? 'expanded' : (toast ? 'toast' : 'compact');
   island.classList.remove('compact', 'toast', 'expanded', 'call');
   island.classList.add(mode);
+  compactW = measureCompact();
+  island.style.setProperty('--cw', compactW + 'px');
   island.classList.toggle('tab-notifs', tab === 'notifs');
+  island.classList.toggle('tab-cal', tab === 'cal');
   island.classList.toggle('tab-apps', tab === 'apps');
   if (tab === 'apps') island.style.setProperty('--apps-h', appsHeight() + 'px');
   island.dataset.toast = toast || '';
@@ -49,8 +66,28 @@ function showToast(kind, ms) {
   setMode();
 }
 
+// вміст згорнутого вигляду змінився — перераховуємо ширину
+let compactRaf = 0;
+function refreshCompact() {
+  if (compactRaf) return;
+  compactRaf = requestAnimationFrame(() => {
+    compactRaf = 0;
+    if (measureCompact() !== compactW) setMode();
+  });
+}
+function canToast() {
+  return !hovered && toast !== 'notif' && !STICKY.includes(toast) && !(typeof call !== 'undefined' && call);
+}
+function closeSticky() {
+  clearTimeout(toastTimer);
+  toast = null;
+  if (!hovered && notifQueue.length) showNextNotif(); else setMode();
+}
+
 function setTab(which) {
+  if (tab === 'cal' && which !== 'cal') closeRemForm();
   tab = which;
+  if (which === 'cal') renderCal();
   if (which === 'notifs') {
     renderNotifList();
     setTimeout(() => { if (tab === 'notifs' && hovered) myland.notifReadAll(); }, 1200);
@@ -80,11 +117,11 @@ myland.on('state:tuning', tn => {
 });
 myland.on('island:hover', inside => {
   pointerInside = inside;
-  if (!inside && composeKey) return;          // набираємо відповідь — не згортаємось
-  // сповіщення про оновлення не розгортаємо при наведенні — щоб можна було натиснути його кнопки
-  if (toast === 'update') {
+  if (!inside && (composeKey || remFormOpen)) return;   // набираємо текст — не згортаємось
+  // тости з кнопками (оновлення, подія, завантаження) не розгортаємо при наведенні
+  if (STICKY.includes(toast) && !hovered) {
     clearTimeout(toastTimer);
-    if (!inside) toastTimer = setTimeout(() => { toast = null; setMode(); }, 5000);
+    if (!inside) toastTimer = setTimeout(closeSticky, toast === 'event' ? 20000 : 5000);
     return;
   }
   if (inside) {
@@ -124,6 +161,14 @@ $$('[data-cmd]').forEach(b => b.addEventListener('click', e => {
 $('#gear').addEventListener('click', e => { e.stopPropagation(); myland.openSettings(); });
 $('#bellBtn').addEventListener('click', e => { e.stopPropagation(); setTab('notifs'); });
 $('#appsBtn').addEventListener('click', e => { e.stopPropagation(); setTab('apps'); });
+$('#calBtn').addEventListener('click', e => { e.stopPropagation(); setTab('cal'); });
+$('#eNext').addEventListener('click', e => { e.stopPropagation(); setTab('cal'); });
+$('#calBack').addEventListener('click', e => { e.stopPropagation(); setTab('home'); });
+$('#nGroup').addEventListener('click', e => {
+  e.stopPropagation();
+  const cur = !!(notifState.settings && notifState.settings.groupByApp);
+  myland.setSettings({ notifications: { groupByApp: !cur } });
+});
 $('#aBack').addEventListener('click', e => { e.stopPropagation(); setTab('home'); });
 $('#aEdit').addEventListener('click', e => { e.stopPropagation(); myland.openSettings('launch'); });
 $('#nTgOpen').addEventListener('click', e => { e.stopPropagation(); myland.tgOpen('settings'); });
@@ -175,7 +220,8 @@ myland.on('state:lang', l => {
   });
   $('.t-code').textContent = code;
   $('.t-name').textContent = name;
-  if (l.changed && !hovered && toast !== 'notif') showToast('lang', 1500);
+  if (l.changed && canToast()) showToast('lang', 1500);
+  refreshCompact();
 });
 
 // ───────── Медіа ─────────
@@ -232,13 +278,14 @@ myland.on('state:media', m => {
   setImg($('.t-cover'), media.cover);
 
   const key = has ? `${media.title}|${media.artist}` : '';
-  if (lastTrackKey !== undefined && key && key !== lastTrackKey && playing && !hovered && toast !== 'lang' && toast !== 'notif') {
+  if (lastTrackKey !== undefined && key && key !== lastTrackKey && playing && canToast() && toast !== 'lang') {
     showToast('track', 3000);
   }
   lastTrackKey = key;
   tickProgress();
   updatePalette();
   renderVolume();
+  refreshCompact();
 });
 
 function tickProgress() {
@@ -284,6 +331,7 @@ myland.on('state:weather', w => {
     $('.e-temp').textContent = '--°';
     $('.e-wdesc').textContent = t('Немає даних');
     $('.e-wmore').textContent = w && w.city ? w.city : '';
+    refreshCompact();
     return;
   }
   const [icon, desc] = wmo(w.code, w.isDay);
@@ -299,6 +347,7 @@ myland.on('state:weather', w => {
     t('💨 {wind} м/с · 💧 {hum}%', { wind: Math.round(w.wind ?? 0), hum: Math.round(w.humidity ?? 0) })
   ];
   lines.forEach(t => { const d = document.createElement('div'); d.textContent = t; $('.e-wmore').appendChild(d); });
+  refreshCompact();
 });
 
 // ───────── Теми ─────────
@@ -577,7 +626,7 @@ myland.on('notif:new', n => {
 
   notifQueue.push(n);
   if (notifQueue.length > 20) notifQueue.shift();
-  if (toast !== 'notif') showNextNotif();
+  if (toast !== 'notif' && !STICKY.includes(toast) && !(typeof call !== 'undefined' && call)) showNextNotif();
   else {
     const more = $('.tn-more');
     more.textContent = `+${notifQueue.length}`;
@@ -604,12 +653,39 @@ $('#tNotif').addEventListener('click', e => {
 myland.on('notif:history', p => {
   notifState = p;
   const unread = p.unread || 0;
+  const s = p.settings || {};
   $('.c-bell-n').textContent = unread > 99 ? '99+' : unread;
-  $('.c-bell').classList.toggle('hidden', unread === 0);
+  $('.c-bell').classList.toggle('hidden', unread === 0 || s.compactCounter === false);
+  renderUnreadApps();
   $('.bell-n').textContent = unread > 99 ? '99+' : unread;
   $('.bell-n').classList.toggle('hidden', unread === 0);
+  $('#nGroup').classList.toggle('on', !!s.groupByApp);
   if (tab === 'notifs') renderNotifList();
+  refreshCompact();
 });
+
+// значки програм з непрочитаними — до трьох, найсвіжіші першими
+function renderUnreadApps() {
+  const box = $('.c-bell-apps');
+  const { items = [], icons = {} } = notifState;
+  const apps = [];
+  for (const n of items) {
+    if (n.read) continue;
+    const k = n.appKey;
+    if (!apps.some(a => a.k === k)) apps.push({ k, n });
+    if (apps.length >= 3) break;
+  }
+  box.innerHTML = '';
+  for (const { k, n } of apps) {
+    const i = document.createElement('span');
+    i.className = 'cb-ico';
+    const icon = icons[k] || (n.tg ? null : icons[n.iconKey]);
+    if (icon) { const im = document.createElement('img'); im.src = icon; im.alt = ''; i.appendChild(im); }
+    else { i.textContent = (n.app || '?').trim().charAt(0).toUpperCase(); i.style.background = n.tg ? '#2aabee' : hashColor(k); }
+    i.title = n.app || '';
+    box.appendChild(i);
+  }
+}
 
 const ICON_MUTE = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M13.7 21a2 2 0 0 1-3.4 0M18.6 13A17 17 0 0 1 18 8M6.3 6.3A6 6 0 0 0 6 8c0 7-3 9-3 9h14M18 8a6 6 0 0 0-9.3-5M2 2l20 20"/></svg>';
 const ICON_REPLY = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>';
@@ -654,6 +730,7 @@ function renderNotifList() {
     return;
   }
 
+  if (notifState.settings && notifState.settings.groupByApp) { renderGrouped(list, items, icons); return; }
   let lastDay = '';
   for (const n of items.slice(0, 150)) {
     const day = dayLabel(n.time);
@@ -664,8 +741,73 @@ function renderNotifList() {
       h.textContent = day;
       list.appendChild(h);
     }
+    list.appendChild(makeNotifItem(n, icons));
+  }
+}
+
+// ───────── Групування історії за програмою ─────────
+const openGroups = new Set();
+function renderGrouped(list, items, icons) {
+  const groups = new Map();
+  for (const n of items.slice(0, 300)) {
+    if (!groups.has(n.appKey)) groups.set(n.appKey, []);
+    groups.get(n.appKey).push(n);
+  }
+  for (const [k, arr] of groups) {
+    const unread = arr.filter(n => !n.read).length;
+    const open = openGroups.has(k);
+    const g = document.createElement('div');
+    g.className = 'n-group-box' + (open ? ' open' : '');
+    const h = document.createElement('div');
+    h.className = 'n-ghead';
+    h.innerHTML = `<div class="ni-icon"><img alt=""><span class="ni-letter"></span></div>
+      <div class="ng-name"></div>
+      <span class="ng-unread hidden"></span>
+      <span class="ng-count"></span>
+      <button class="ng-clear" title="${t('Очистити сповіщення цієї програми')}">${ICON_X}</button>
+      <svg class="ng-chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m6 9 6 6 6-6"/></svg>`;
+    const first = arr[0];
+    fillIcon(h.querySelector('.ni-icon'), icons[k], first.app, first.tg, null);
+    h.querySelector('.ng-name').textContent = first.tg && first.tgApi ? 'Telegram' : first.app;
+    h.querySelector('.ng-count').textContent = arr.length;
+    const un = h.querySelector('.ng-unread');
+    if (unread) { un.textContent = unread; un.title = t('Непрочитані: {n}', { n: unread }); un.classList.remove('hidden'); }
+    h.addEventListener('click', e => {
+      e.stopPropagation();
+      if (open) openGroups.delete(k); else openGroups.add(k);
+      renderNotifList();
+    });
+    const clr = h.querySelector('.ng-clear');
+    clr.addEventListener('click', e => {
+      e.stopPropagation();
+      if (clr.dataset.confirm !== '1') {
+        clr.dataset.confirm = '1';
+        clr.classList.add('confirm');
+        clr.title = t('Натисніть ще раз, щоб очистити');
+        setTimeout(() => { clr.dataset.confirm = ''; clr.classList.remove('confirm'); }, 2500);
+        return;
+      }
+      openGroups.delete(k);
+      myland.notifClearApp(k);
+    });
+    g.appendChild(h);
+    // згорнута група показує останнє сповіщення, розгорнута — усі
+    const shown = open ? arr.slice(0, 100) : arr.slice(0, 1);
+    for (const n of shown) g.appendChild(makeNotifItem(n, icons, true));
+    if (!open && arr.length > 1) {
+      const more = document.createElement('div');
+      more.className = 'ng-more';
+      more.textContent = t('Ще {n}', { n: arr.length - 1 });
+      more.addEventListener('click', e => { e.stopPropagation(); openGroups.add(k); renderNotifList(); });
+      g.appendChild(more);
+    }
+    list.appendChild(g);
+  }
+}
+
+function makeNotifItem(n, icons, inGroup) {
     const el = document.createElement('div');
-    el.className = 'n-item' + (n.read ? '' : ' unread');
+    el.className = 'n-item' + (n.read ? '' : ' unread') + (inGroup ? ' in-group' : '');
     el.innerHTML = `
       <div class="ni-icon"><img alt=""><span class="ni-letter"></span></div>
       <div class="ni-text">
@@ -676,7 +818,7 @@ function renderNotifList() {
       <div class="ni-actions">
         ${n.tgApi ? `<button class="ni-reply-btn" title="${t('Відповісти')}">${ICON_REPLY}</button>` : ''}
         ${n.tgApi && !n.tgRead ? `<button class="ni-read-btn" title="${t('Позначити прочитаним у Telegram')}">${ICON_CHECK}</button>` : ''}
-        <button class="ni-mute" title="${t('Не показувати від цієї програми')}">${ICON_MUTE}</button>
+        ${/^atoll\./.test(n.appKey) ? '' : `<button class="ni-mute" title="${t('Не показувати від цієї програми')}">${ICON_MUTE}</button>`}
         <button class="ni-del" title="${t('Видалити')}">${ICON_X}</button>
       </div>`;
     fillIcon(el.querySelector('.ni-icon'), icons[n.iconKey] || icons[n.appKey], n.app, n.tg, n);
@@ -718,12 +860,12 @@ function renderNotifList() {
       el.style.transform = 'translateX(20px)';
       setTimeout(() => myland.notifDelete(n.key), 150);
     });
-    el.querySelector('.ni-mute').addEventListener('click', e => {
+    const mb = el.querySelector('.ni-mute');
+    if (mb) mb.addEventListener('click', e => {
       e.stopPropagation();
       myland.notifMute(n.appKey);
     });
-    list.appendChild(el);
-  }
+    return el;
 }
 // ───────── Відповідь на повідомлення Telegram ─────────
 let composeKey = null;
@@ -1015,7 +1157,8 @@ function renderCaps() {
 myland.on('state:caps', c => {
   capsState = !!c.on;
   renderCaps();
-  if (c.changed && prefs.capsIndicator && !hovered && toast !== 'notif' && !(typeof call !== 'undefined' && call)) {
+  refreshCompact();
+  if (c.changed && prefs.capsIndicator && canToast()) {
     $('.t-code').textContent = '⇪';
     $('.t-name').textContent = capsState ? t('Caps Lock увімкнено') : t('Caps Lock вимкнено');
     showToast('caps', 1300);
@@ -1045,6 +1188,282 @@ myland.on('update:notify', n => {
 $('#tuNotes').addEventListener('click', e => { e.stopPropagation(); toast = null; setMode(); myland.openSettings('whatsnew'); });
 $('#tuInstall').addEventListener('click', e => { e.stopPropagation(); myland.updateInstall(); });
 $('#tuClose').addEventListener('click', e => { e.stopPropagation(); clearTimeout(toastTimer); toast = null; setMode(); });
+
+// ───────── Календар і нагадування ─────────
+let cal = { items: [], settings: { leadMin: 10, compactNext: true, compactWindow: 60 }, hasFeeds: false };
+let remFormOpen = false;
+let remPick = 15;                     // вибраний час: хвилини, 'tomorrow' або 'custom'
+const hmFmt = new Intl.DateTimeFormat(I18N.locale(), { hour: '2-digit', minute: '2-digit' });
+const wdFmt = new Intl.DateTimeFormat(I18N.locale(), { weekday: 'long', day: 'numeric', month: 'long' });
+const monFmt = new Intl.DateTimeFormat(I18N.locale(), { month: 'short' });
+
+function calDayLabel(ms) {
+  const d = new Date(ms), now = new Date();
+  const tm = new Date(now); tm.setDate(now.getDate() + 1);
+  if (d.toDateString() === now.toDateString()) return t('Сьогодні');
+  if (d.toDateString() === tm.toDateString()) return t('Завтра');
+  const s = wdFmt.format(d);
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+function calWhen(o) {
+  if (o.allDay) return t('Весь день');
+  return o.end > o.start ? `${hmFmt.format(o.start)} – ${hmFmt.format(o.end)}` : hmFmt.format(o.start);
+}
+function untilText(ms) {
+  const min = Math.round((ms - Date.now()) / 60000);
+  if (min <= 0) return t('зараз');
+  if (min < 60) return t('{n} хв', { n: min });
+  const h = Math.floor(min / 60), m = min % 60;
+  return m ? t('{h} год {m} хв', { h, m }) : t('{h} год', { h });
+}
+// найближча подія (не на весь день), що ще не закінчилась
+function nextEvent() {
+  const now = Date.now();
+  return (cal.items || []).find(o => !o.allDay && o.start > now - 5 * 60000);
+}
+
+function renderCalCompact() {
+  const n = nextEvent();
+  const s = cal.settings || {};
+  const now = Date.now();
+  const show = !!n && s.compactNext !== false && n.start - now <= (s.compactWindow || 60) * 60000;
+  const chip = $('.c-event');
+  chip.classList.toggle('hidden', !show);
+  if (show) {
+    $('.c-ev-dot').style.background = n.color || 'var(--accent)';
+    $('.c-ev-t').textContent = n.start <= now ? t('зараз') : untilText(n.start);
+    chip.title = `${n.title} · ${calWhen(n)}`;
+    chip.classList.toggle('soon', n.start - now <= 5 * 60000);
+  }
+  // рядок «Далі» під годинником — найближча подія сьогодні
+  const en = $('#eNext');
+  const today = n && new Date(n.start).toDateString() === new Date().toDateString();
+  en.classList.toggle('hidden', !today);
+  if (today) {
+    en.querySelector('.e-next-dot').style.background = n.color || 'var(--accent)';
+    en.querySelector('span').textContent = `${n.start <= now ? t('Зараз') : hmFmt.format(n.start)} · ${n.title || t('Подія')}`;
+  }
+  refreshCompact();
+}
+
+function renderCal() {
+  const list = $('#calList');
+  const items = cal.items || [];
+  list.innerHTML = '';
+  if (!items.length) {
+    const e = document.createElement('div');
+    e.className = 'n-empty';
+    e.innerHTML = '<svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg><span></span>';
+    e.querySelector('span').textContent = cal.hasFeeds ? t('Найближчого тижня подій немає') : t('Підключіть календар Google, Outlook чи iCloud — події з’являться тут, а острівець нагадає про них');
+    if (!cal.hasFeeds) {
+      const b = document.createElement('button');
+      b.className = 'n-empty-btn';
+      b.textContent = t('Підключити календар');
+      b.addEventListener('click', ev => { ev.stopPropagation(); myland.openSettings('calendar'); });
+      e.appendChild(b);
+    }
+    list.appendChild(e);
+    return;
+  }
+  const now = Date.now();
+  let lastDay = '';
+  for (const o of items) {
+    const day = calDayLabel(Math.max(o.start, o.allDay ? now : o.start));
+    if (day !== lastDay) {
+      lastDay = day;
+      const h = document.createElement('div');
+      h.className = 'n-day';
+      h.textContent = day;
+      list.appendChild(h);
+    }
+    const el = document.createElement('div');
+    const live = !o.allDay && o.start <= now && o.end > now;
+    el.className = 'cal-item' + (live ? ' live' : '') + (o.reminder ? ' rem' : '');
+    el.style.setProperty('--c', o.color || 'var(--accent)');
+    el.innerHTML = `<div class="ci-time"><b></b><span></span></div>
+      <div class="ci-text"><div class="ci-title"></div><div class="ci-sub"></div></div>
+      <div class="ci-act"></div>`;
+    const tm = el.querySelector('.ci-time');
+    if (o.allDay) { tm.querySelector('b').textContent = t('Весь'); tm.querySelector('span').textContent = t('день'); }
+    else {
+      tm.querySelector('b').textContent = hmFmt.format(o.start);
+      tm.querySelector('span').textContent = o.end > o.start ? hmFmt.format(o.end) : '';
+    }
+    el.querySelector('.ci-title').textContent = (o.reminder ? '⏰ ' : '') + (o.title || t('Без назви'));
+    const sub = [];
+    if (live) sub.push(t('Іде зараз'));
+    else if (!o.allDay && o.start > now && o.start - now < 3 * 3600000) sub.push(t('через {t}', { t: untilText(o.start) }));
+    if (o.location && !/^https?:\/\//i.test(o.location)) sub.push(o.location);
+    if (o.calName) sub.push(o.calName);
+    el.querySelector('.ci-sub').textContent = sub.join(' · ');
+    const act = el.querySelector('.ci-act');
+    if (o.join) {
+      const b = document.createElement('button');
+      b.className = 'ci-join' + (live || (o.start - now < 15 * 60000 && o.start > now) ? ' hot' : '');
+      b.textContent = t('Приєднатися');
+      b.addEventListener('click', e => { e.stopPropagation(); myland.calOpen(o.join); });
+      act.appendChild(b);
+    }
+    if (o.reminder) {
+      const x = document.createElement('button');
+      x.className = 'ci-del';
+      x.title = t('Видалити нагадування');
+      x.innerHTML = ICON_X;
+      x.addEventListener('click', e => { e.stopPropagation(); myland.calRemoveReminder(o.id); });
+      act.appendChild(x);
+    }
+    list.appendChild(el);
+  }
+}
+
+myland.on('cal:state', p => {
+  cal = p || cal;
+  renderCalCompact();
+  if (tab === 'cal') renderCal();
+});
+setInterval(() => { renderCalCompact(); if (tab === 'cal' && hovered && !remFormOpen) renderCal(); }, 15000);
+
+// форма нового нагадування
+function pad2(n) { return String(n).padStart(2, '0'); }
+function localInput(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+function remTime() {
+  if (remPick === 'tomorrow') { const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(9, 0, 0, 0); return d.getTime(); }
+  if (remPick === 'custom') { const v = $('#remAt').value; return v ? new Date(v).getTime() : NaN; }
+  return Date.now() + Number(remPick) * 60000;
+}
+function renderRemPick() {
+  $$('#remQuick [data-min]').forEach(b => b.classList.toggle('sel', String(b.dataset.min) === String(remPick)));
+  $('#remAt').classList.toggle('sel', remPick === 'custom');
+}
+function openRemForm() {
+  remFormOpen = true;
+  remPick = 15;
+  $('#remText').value = '';
+  $('#remAt').value = localInput(Date.now() + 60 * 60000);
+  $('#remErr').textContent = '';
+  renderRemPick();
+  $('#calForm').classList.remove('hidden');
+  island.classList.add('rem-open');
+  myland.setFocus(true);
+  setTimeout(() => $('#remText').focus(), 60);
+}
+function closeRemForm() {
+  if (!remFormOpen) return;
+  remFormOpen = false;
+  $('#calForm').classList.add('hidden');
+  island.classList.remove('rem-open');
+  myland.setFocus(false);
+  if (!pointerInside) { hovered = false; tab = 'home'; setMode(); }
+}
+async function saveReminder() {
+  const text = $('#remText').value.trim();
+  const at = remTime();
+  if (!text) { $('#remErr').textContent = t('Напишіть, про що нагадати'); $('#remText').focus(); return; }
+  if (!Number.isFinite(at)) { $('#remErr').textContent = t('Вкажіть час'); return; }
+  const r = await myland.calAddReminder(text, at);
+  if (!r || !r.ok) { $('#remErr').textContent = (r && r.error) || t('Помилка'); return; }
+  closeRemForm();
+}
+$('#calAdd').addEventListener('click', e => { e.stopPropagation(); remFormOpen ? closeRemForm() : openRemForm(); });
+$('#calForm').addEventListener('click', e => e.stopPropagation());
+$$('#remQuick [data-min]').forEach(b => b.addEventListener('click', e => { e.stopPropagation(); remPick = b.dataset.min; renderRemPick(); }));
+$('#remAt').addEventListener('input', () => { remPick = 'custom'; renderRemPick(); });
+$('#remAt').addEventListener('focus', () => { remPick = 'custom'; renderRemPick(); });
+$('#remCancel').addEventListener('click', e => { e.stopPropagation(); closeRemForm(); });
+$('#remSave').addEventListener('click', e => { e.stopPropagation(); saveReminder(); });
+$('#remText').addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); saveReminder(); }
+  else if (e.key === 'Escape') { e.preventDefault(); closeRemForm(); }
+});
+window.addEventListener('blur', () => { if (remFormOpen) closeRemForm(); });
+
+// нагадування про подію
+let calAlertNow = null;
+myland.on('cal:alert', o => {
+  calAlertNow = o;
+  const d = new Date(o.start);
+  $('.te-mon').textContent = monFmt.format(d).replace('.', '').toUpperCase();
+  $('.te-day').textContent = d.getDate();
+  $('.te-cal').style.setProperty('--c', o.color || '#ef4444');
+  $('.te-title').textContent = (o.reminder ? '⏰ ' : '') + (o.title || t('Подія'));
+  const sub = [];
+  if (o.reminder) sub.push(t('Нагадування'));
+  else if (o.kind === 'soon') sub.push(t('Через {t}', { t: untilText(o.start) }));
+  else sub.push(t('Починається зараз'));
+  if (!o.reminder) sub.push(calWhen(o));
+  if (o.location && !/^https?:\/\//i.test(o.location)) sub.push(o.location);
+  $('.te-sub').textContent = sub.join(' · ');
+  $('#teJoin').classList.toggle('hidden', !o.join);
+  if (typeof call !== 'undefined' && call) return;
+  showToast('event', o.kind === 'soon' ? 30000 : 60000);
+});
+$('#teJoin').addEventListener('click', e => { e.stopPropagation(); if (calAlertNow && calAlertNow.join) myland.calOpen(calAlertNow.join); closeSticky(); });
+$('#teSnooze').addEventListener('click', e => { e.stopPropagation(); if (calAlertNow) myland.calSnooze(calAlertNow.key, 5); closeSticky(); });
+$('#teClose').addEventListener('click', e => { e.stopPropagation(); closeSticky(); });
+
+// ───────── Завантаження ─────────
+let downloads = [];
+const dlSeen = new Set();
+let dlDoneNow = null;
+function fmtSize(b) {
+  const u = [t('Б'), t('КБ'), t('МБ'), t('ГБ')];
+  let i = 0; b = Number(b) || 0;
+  while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+  return (i ? b.toLocaleString(I18N.locale(), { maximumFractionDigits: b < 10 ? 1 : 0 }) : b) + ' ' + u[i];
+}
+function dlLine(d) {
+  const parts = [fmtSize(d.size)];
+  if (d.speed > 1024) parts.push(fmtSize(d.speed) + t('/с'));
+  return parts.join(' · ');
+}
+function renderDlToast() {
+  if (toast !== 'dl') return;
+  const d = downloads[0];
+  if (!d) return;
+  $('.td-title').textContent = d.name || t('Завантаження…');
+  $('.td-sub').textContent = (downloads.length > 1 ? t('Ще {n} · ', { n: downloads.length - 1 }) : '') + t('Завантажується') + ' · ' + dlLine(d);
+}
+myland.on('dl:state', list => {
+  downloads = Array.isArray(list) ? list : [];
+  const chip = $('.c-dl');
+  chip.classList.toggle('hidden', !downloads.length);
+  if (downloads.length) {
+    const total = downloads.reduce((a, d) => a + (d.size || 0), 0);
+    $('.c-dl-t').textContent = (downloads.length > 1 ? downloads.length + ' · ' : '') + fmtSize(total);
+    chip.title = downloads.map(d => `${d.name || t('Завантаження…')} — ${dlLine(d)}`).join('\n');
+  }
+  // нове завантаження — коротко показуємо
+  const fresh = downloads.find(d => !dlSeen.has(d.id));
+  downloads.forEach(d => dlSeen.add(d.id));
+  if (fresh && canToast()) {
+    $('#tDl').classList.remove('done');
+    $('.td-icon').classList.remove('has-img');
+    $('#tdOpen').classList.add('hidden');
+    $('#tdShow').classList.add('hidden');
+    showToast('dl', 3500);
+  }
+  renderDlToast();
+  refreshCompact();
+});
+myland.on('dl:done', d => {
+  dlDoneNow = d;
+  $('#tDl').classList.add('done');
+  const img = $('.td-icon img');
+  if (d.icon) { img.src = d.icon; $('.td-icon').classList.add('has-img'); }
+  else { img.removeAttribute('src'); $('.td-icon').classList.remove('has-img'); }
+  $('.td-title').textContent = d.name;
+  $('.td-sub').textContent = t('Завантажено') + ' · ' + fmtSize(d.size);
+  $('#tdOpen').classList.remove('hidden');
+  $('#tdShow').classList.remove('hidden');
+  if (hovered || (typeof call !== 'undefined' && call) || toast === 'event' || toast === 'update') return;
+  showToast('dldone', 8000);
+});
+$('#tdOpen').addEventListener('click', e => { e.stopPropagation(); if (dlDoneNow) myland.dlOpen(dlDoneNow.id); closeSticky(); });
+$('#tdShow').addEventListener('click', e => { e.stopPropagation(); if (dlDoneNow) myland.dlShow(dlDoneNow.id); closeSticky(); });
+$('#tdClose').addEventListener('click', e => { e.stopPropagation(); closeSticky(); });
 
 myland.on('state:platform', p => {
   if (p.platform !== 'win32') $$('.lang-badge').forEach(b => b.classList.add('hidden'));
