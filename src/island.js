@@ -15,26 +15,26 @@ let leaveTimer = null;
 
 let tab = 'home';             // вкладка розгорнутого вигляду: home | notifs | apps | cal
 // тости, які не розгортаються при наведенні й не перебиваються іншими (мають свої кнопки)
-const STICKY = ['update', 'event', 'dldone'];
+const STICKY = ['update', 'event', 'dldone', 'shot'];
 let compactW = 250;
 
 // ширина згорнутого острівця росте, коли з'являються лічильники й події
 function measureCompact() {
   const l = $('.c-left'), r = $('.c-right');
   const need = Math.ceil(l.scrollWidth + r.scrollWidth + 26 + 16);
-  return Math.max(250, Math.min(420, need));
+  return Math.max(250, Math.min(470, need));
 }
 
 function currentSize(mode) {
   if (mode === 'call') return { w: 440, h: 84 };
   if (mode === 'expanded') {
-    if (tab === 'notifs' || tab === 'cal') return { w: 500, h: 400 };
+    if (['notifs', 'cal', 'lyrics', 'widgets'].includes(tab)) return { w: 500, h: 400 };
     if (tab === 'apps') return { w: 500, h: appsHeight() };
     return { w: 500, h: 190 };
   }
   if (mode === 'toast') {
-    if (toast === 'update' || toast === 'event' || toast === 'dldone') return { w: 470, h: 80 };
-    if (toast === 'notif' || toast === 'dl') return { w: 410, h: 80 };
+    if (toast === 'update' || toast === 'event' || toast === 'dldone' || toast === 'shot') return { w: 470, h: 80 };
+    if (toast === 'notif' || toast === 'dl' || toast === 'bt') return { w: 410, h: 80 };
     return { w: 340, h: 54 };
   }
   return { w: compactW, h: 38 };
@@ -50,6 +50,8 @@ function setMode() {
   island.classList.toggle('tab-notifs', tab === 'notifs');
   island.classList.toggle('tab-cal', tab === 'cal');
   island.classList.toggle('tab-apps', tab === 'apps');
+  island.classList.toggle('tab-lyrics', tab === 'lyrics');
+  island.classList.toggle('tab-widgets', tab === 'widgets');
   if (tab === 'apps') island.style.setProperty('--apps-h', appsHeight() + 'px');
   island.dataset.toast = toast || '';
   myland.setRect(currentSize(mode));   // головний процес перевіряє курсор у межах цього прямокутника
@@ -88,6 +90,8 @@ function setTab(which) {
   if (tab === 'cal' && which !== 'cal') closeRemForm();
   tab = which;
   if (which === 'cal') renderCal();
+  if (which === 'lyrics') { lyrIdx = -2; renderLyrics(); updateLyricLine(true); }
+  if (which === 'widgets') renderWidgets();
   if (which === 'notifs') {
     renderNotifList();
     setTimeout(() => { if (tab === 'notifs' && hovered) myland.notifReadAll(); }, 1200);
@@ -1205,6 +1209,11 @@ const eqViz = (() => {
       });
       stream.getVideoTracks().forEach(t => t.stop());           // картинка не потрібна
       if (!stream.getAudioTracks().length) throw new Error('no audio track');
+      // змінили пристрій виводу (навушники ↔ колонки) — потік обривається: перепідключаємось
+      stream.getAudioTracks().forEach(tr => tr.addEventListener('ended', () => {
+        myland.eqLog('звуковий потік обірвався — перепідключаюсь');
+        stop(); setTimeout(sync, 500);
+      }));
       ctx = new AudioContext();
       analyser = ctx.createAnalyser();
       analyser.fftSize = 2048;
@@ -1236,13 +1245,22 @@ const eqViz = (() => {
     raf = requestAnimationFrame(loop);
     if (ts && ts - lastFrame < 33) return;                     // ~30 кадрів/с досить
     lastFrame = ts || 0;
+    if (!analyser) return;
+    // живий режим має бути ввімкнений, поки працює аналізатор (інакше CSS-анімація перекриває рівні)
+    if (!island.classList.contains('eq-live')) island.classList.add('eq-live');
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
     analyser.getByteFrequencyData(data);
     const hz = ctx.sampleRate / analyser.fftSize;
     const els = bars();
     const style = prefs.eqStyle || 'bars';
     // «Пульс» — одна загальна гучність, тож рахуємо 4 смуги й беремо середнє
     const n = style === 'pulse' ? 4 : (COUNT[style] || 4);
-    if (n !== bandN) { bandN = n; BANDS = bandsFor(n); levels.fill(0); peaks.fill(0.25); floors.fill(0); }
+    if (n !== bandN) {
+      // інший стиль — інші смуги: межі гучності переносимо із сусідніх смуг, щоб не було «провалу»
+      const pk = peaks.slice(0, bandN), fl = floors.slice(0, bandN);
+      for (let b = 0; b < n; b++) { const j = Math.min(bandN - 1, Math.floor(b * bandN / n)); peaks[b] = pk[j]; floors[b] = fl[j]; }
+      bandN = n; BANDS = bandsFor(n);
+    }
     for (let b = 0; b < n; b++) {
       const [lo, hi] = BANDS[b];
       const i0 = Math.max(1, Math.floor(lo / hz)), i1 = Math.min(data.length - 1, Math.ceil(hi / hz));
@@ -1266,7 +1284,10 @@ const eqViz = (() => {
 
   function sync() {
     clearTimeout(idleTimer);
-    if (wanted()) { if (!stream) start(); else if (!raf) loop(); }
+    if (wanted()) {
+      if (!stream) start();
+      else if (!raf) { island.classList.add('eq-live'); loop(); }   // знову грає після паузи
+    }
     else if (stream) {
       // пауза: стовпчики опускаємо, захоплення звуку відпускаємо через 10 с
       cancelAnimationFrame(raf); raf = 0;
@@ -1278,6 +1299,257 @@ const eqViz = (() => {
   return { sync, stop };
 })();
 
+
+// ───────── Віджети ─────────
+let wprefs = { lyrics: { enabled: true, compact: true }, shots: { enabled: true }, privacy: { enabled: true, toast: true },
+  bluetooth: { enabled: true, toast: true }, osd: { volume: true, brightness: true }, fx: { enabled: true } };
+myland.on('state:widgets', p => { wprefs = p || wprefs; renderFxCompact(); updateLyricLine(true); if (tab === 'widgets') renderWidgets(); });
+
+// ── Текст пісні ──
+let lyr = { status: 'none' }, lyrIdx = -2, lyrFlip = false;
+const LYR_LEAD = 250;   // мс: рядок з'являється трохи раніше — так природніше
+function mediaPosMs() {
+  if (!media.ok || !media.duration) return 0;
+  const now = Date.now();
+  const base = (media.updated > 1e12 && Math.abs(now - media.updated) < 6 * 3600e3) ? media.updated : media.receivedAt;
+  const pos = media.position + (media.playing ? (now - base) / 1000 : 0);
+  return Math.min(Math.max(pos, 0), media.duration) * 1000;
+}
+function lyrActive() {
+  return lyr.status === 'ok' && media.ok && lyr.key === `${media.title}|${media.artist}`;
+}
+function lyrIndexAt(ms) {
+  const a = lyr.synced || [];
+  let lo = 0, hi = a.length - 1, r = -1;
+  while (lo <= hi) { const m = (lo + hi) >> 1; if (a[m][0] <= ms) { r = m; lo = m + 1; } else hi = m - 1; }
+  return r;
+}
+function updateLyricLine(force) {
+  const synced = lyrActive() && (lyr.synced || []).length > 0;
+  const idx = synced ? lyrIndexAt(mediaPosMs() + LYR_LEAD) : -1;
+  const line = idx >= 0 ? lyr.synced[idx][1] : '';
+  const show = !!(wprefs.lyrics && wprefs.lyrics.enabled && wprefs.lyrics.compact && synced && media.playing && line);
+  const was = island.classList.contains('lyric-on');
+  island.classList.toggle('lyric-on', show);
+  $('.c-lyric').classList.toggle('hidden', !show);
+  if (show && (idx !== lyrIdx || force)) {
+    // два шари, що змінюють один одного: новий рядок «випливає» знизу
+    lyrFlip = !lyrFlip;
+    const inEl = $(lyrFlip ? '.cl-a' : '.cl-b'), outEl = $(lyrFlip ? '.cl-b' : '.cl-a');
+    inEl.textContent = line; inEl.className = inEl.className.replace(/ (in|out)/g, '') + ' in';
+    outEl.className = outEl.className.replace(/ (in|out)/g, '') + ' out';
+  }
+  if (idx !== lyrIdx || force) { lyrIdx = idx; if (tab === 'lyrics') highlightLyrics(); }
+  if (show !== was) refreshCompact();
+}
+setInterval(() => updateLyricLine(false), 150);
+myland.on('lyrics', p => {
+  lyr = p || { status: 'none' };
+  lyrIdx = -2;
+  updateLyricLine(true);
+  if (tab === 'lyrics') renderLyrics();
+});
+function renderLyrics() {
+  $('.lyr-song').textContent = media.ok ? media.title : '';
+  $('.lyr-artist').textContent = media.ok && media.artist ? ' · ' + media.artist : '';
+  const box = $('#lyrList');
+  box.innerHTML = '';
+  const msg = text => { const d = document.createElement('div'); d.className = 'lyr-msg'; d.textContent = text; box.appendChild(d); };
+  if (!media.ok) return msg(t('Зараз нічого не грає'));
+  if (!wprefs.lyrics || !wprefs.lyrics.enabled) return msg(t('Текст пісні вимкнено в налаштуваннях'));
+  if (lyr.status === 'loading' || lyr.key !== `${media.title}|${media.artist}`) return msg(t('Шукаю текст…'));
+  if (lyr.status !== 'ok') return msg(t('Текст цієї пісні не знайдено'));
+  const lines = (lyr.synced && lyr.synced.length) ? lyr.synced.map(x => x[1]) : (lyr.plain || []);
+  box.classList.toggle('plain', !(lyr.synced && lyr.synced.length));
+  lines.forEach((txt, i) => {
+    const d = document.createElement('div');
+    d.className = 'lyr-line' + (txt ? '' : ' gap');
+    d.textContent = txt || '♪';
+    d.dataset.i = i;
+    box.appendChild(d);
+  });
+  highlightLyrics(true);
+}
+function highlightLyrics(instant) {
+  const box = $('#lyrList');
+  if (box.classList.contains('plain')) return;
+  box.querySelectorAll('.lyr-line.cur, .lyr-line.past').forEach(e => e.classList.remove('cur', 'past'));
+  box.querySelectorAll('.lyr-line').forEach(e => { if (+e.dataset.i < lyrIdx) e.classList.add('past'); });
+  const cur = box.querySelector(`.lyr-line[data-i="${lyrIdx}"]`);
+  if (cur) {
+    cur.classList.add('cur');
+    box.scrollTo({ top: cur.offsetTop - box.clientHeight / 2 + cur.offsetHeight / 2, behavior: instant ? 'auto' : 'smooth' });
+  }
+}
+$('#lyrBtn').addEventListener('click', e => { e.stopPropagation(); setTab('lyrics'); });
+$('#lyrBack').addEventListener('click', e => { e.stopPropagation(); setTab('home'); });
+
+// ── Скріншоти ──
+let shotNow = null;
+myland.on('shot:new', s => {
+  shotNow = s;
+  $('.ts-img').src = s.thumb;
+  $('.ts-title').textContent = t('Знімок екрана');
+  $('.ts-sub').textContent = t('{w}×{h} · у буфері', { w: s.w, h: s.h });
+  $('#tsSave').textContent = t('Зберегти');
+  $('#tsSave').dataset.saved = '';
+  if (hovered || (typeof call !== 'undefined' && call) || toast === 'event' || toast === 'update') return;
+  showToast('shot', 8000);
+});
+$('.ts-img').addEventListener('click', e => { e.stopPropagation(); if (shotNow) myland.shotOpen(shotNow.id); closeSticky(); });
+$('#tsSave').addEventListener('click', async e => {
+  e.stopPropagation();
+  if (!shotNow) return;
+  if ($('#tsSave').dataset.saved) { myland.shotShow(shotNow.id); closeSticky(); return; }
+  const r = await myland.shotSave(shotNow.id);
+  if (r && r.ok) {
+    $('.ts-sub').textContent = t('Збережено: {f}', { f: r.path.split(/[\\/]/).slice(-2).join('\\') });
+    $('#tsSave').textContent = t('Показати');
+    $('#tsSave').dataset.saved = '1';
+    clearTimeout(toastTimer); toastTimer = setTimeout(closeSticky, 5000);
+  } else $('.ts-sub').textContent = t('Не вдалося зберегти');
+});
+$('#tsEdit').addEventListener('click', e => { e.stopPropagation(); if (shotNow) myland.shotEdit(shotNow.id); closeSticky(); });
+$('#tsClose').addEventListener('click', e => { e.stopPropagation(); closeSticky(); });
+
+// ── Табло гучності та яскравості ──
+myland.on('osd', o => {
+  if (hovered || (typeof call !== 'undefined' && call) || toast === 'notif' || STICKY.includes(toast)) return;
+  const pct = Math.round((o.v || 0) * 100);
+  const el = $('#tOsd');
+  el.classList.toggle('br', o.kind === 'br');
+  el.classList.toggle('muted', o.kind === 'vol' && (o.muted || pct === 0));
+  el.classList.toggle('low', o.kind === 'vol' && pct > 0 && pct < 34);
+  $('.to-bar i').style.width = (o.kind === 'vol' && o.muted ? 0 : pct) + '%';
+  $('.to-val').textContent = o.kind === 'vol' && o.muted ? t('Вимк.') : pct;
+  showToast('osd', 1400);
+});
+
+// ── Мікрофон і камера ──
+let priv = { mic: [], cam: [] };
+myland.on('priv:state', p => {
+  priv = { mic: (p && p.mic) || [], cam: (p && p.cam) || [] };
+  const any = priv.mic.length || priv.cam.length;
+  $('.c-priv').classList.toggle('hidden', !any || !(wprefs.privacy && wprefs.privacy.enabled));
+  $('.pv-mic').classList.toggle('hidden', !priv.mic.length);
+  $('.pv-cam').classList.toggle('hidden', !priv.cam.length);
+  $('.pv-mic').title = t('Мікрофон') + ': ' + priv.mic.join(', ');
+  $('.pv-cam').title = t('Камера') + ': ' + priv.cam.join(', ');
+  const st = p && p.started;
+  if (st && p.toast && (st.cam.length || st.mic.length) && canToast()) {
+    const cam = st.cam.length > 0;
+    $('#tPriv').classList.toggle('cam', cam);
+    $('.tp-text').textContent = `${cam ? t('Камера') : t('Мікрофон')} · ${(cam ? st.cam : st.mic).join(', ')}`;
+    showToast('priv', 2600);
+  }
+  refreshCompact();
+  if (tab === 'widgets') renderWidgets();
+});
+
+// ── Bluetooth ──
+const BT_ICONS = {
+  audio: '<path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="14" width="5" height="7" rx="2"/><rect x="16" y="14" width="5" height="7" rx="2"/>',
+  mouse: '<rect x="6" y="3" width="12" height="18" rx="6"/><path d="M12 7v4"/>',
+  keyboard: '<rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>',
+  phone: '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
+  watch: '<rect x="6" y="6" width="12" height="12" rx="3"/><path d="M9 6l1-3.5h4L15 6M9 18l1 3.5h4L15 18"/>',
+  gamepad: '<path d="M7 8h10a5 5 0 0 1 4.6 7l-.6 1.6a2.4 2.4 0 0 1-4 .7L15 15H9l-2 2.3a2.4 2.4 0 0 1-4-.7L2.4 15A5 5 0 0 1 7 8z"/><path d="M7 11.5h3M8.5 10v3"/>',
+  other: '<path d="M7 7l10 10-5 5V2l5 5L7 17"/>'
+};
+const btSvg = k => `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${BT_ICONS[k] || BT_ICONS.other}</svg>`;
+let btList = [];
+myland.on('bt:state', list => { btList = Array.isArray(list) ? list : []; if (tab === 'widgets') renderWidgets(); });
+myland.on('bt:event', e => {
+  const d = e.device || {};
+  $('.tb-icon').innerHTML = btSvg(d.kind);
+  $('.tb-title').textContent = d.name || 'Bluetooth';
+  const bat = d.battery != null ? d.battery : null;
+  $('.tb-sub').textContent = e.type === 'connected' ? t('Підключено') + (bat != null ? ` · ${bat}%` : '')
+    : e.type === 'disconnected' ? t('Відключено')
+    : t('Низький заряд · {p}%', { p: bat });
+  const el = $('#tBt');
+  el.classList.toggle('off', e.type === 'disconnected');
+  el.classList.toggle('low', e.type === 'low');
+  $('.tb-bat').classList.toggle('hidden', bat == null || e.type === 'disconnected');
+  $('.tb-bat i').style.width = (bat || 0) + '%';
+  if (!canToast()) return;
+  showToast('bt', e.type === 'low' ? 6000 : 3500);
+});
+
+// ── Курси валют ──
+let fx = { items: [] };
+const fxFmt = v => v.toLocaleString(I18N.locale(), { minimumFractionDigits: v < 1 ? 4 : 2, maximumFractionDigits: v < 1 ? 4 : 2 });
+myland.on('fx:state', p => { fx = p || fx; renderFxCompact(); if (tab === 'widgets') renderWidgets(); });
+function renderFxCompact() {
+  const chip = $('.c-fx');
+  const it = fx.enabled && fx.compact && (fx.items || []).find(x => x.cc === fx.compact);
+  chip.classList.toggle('hidden', !it);
+  if (it) {
+    const dir = it.prev ? Math.sign(Math.round((it.value - it.prev) * 1e4)) : 0;
+    chip.className = 'c-fx' + (dir > 0 ? ' up' : dir < 0 ? ' down' : '');
+    chip.textContent = `${it.sym || it.cc} ${fxFmt(it.value)}`;
+    chip.title = `${it.name}: ${fxFmt(it.value)} ${fx.base} · ${t('НБУ на {d}', { d: fx.date })}`;
+  }
+  refreshCompact();
+}
+
+// ── Вкладка «Віджети» ──
+function renderWidgets() {
+  const box = $('#wdgList');
+  box.innerHTML = '';
+  const sec = (title, sub) => {
+    const h = document.createElement('div'); h.className = 'n-day wdg-h';
+    h.textContent = title;
+    if (sub) { const s = document.createElement('span'); s.textContent = sub; h.appendChild(s); }
+    box.appendChild(h);
+  };
+  const empty = text => { const d = document.createElement('div'); d.className = 'wdg-empty'; d.textContent = text; box.appendChild(d); };
+  if (wprefs.fx && wprefs.fx.enabled) {
+    sec(t('Курси валют'), fx.date ? t('НБУ на {d}', { d: fx.date }) : '');
+    if (!(fx.items || []).length) empty(fx.date ? t('Виберіть валюти в налаштуваннях') : t('Завантаження курсів…'));
+    const grid = document.createElement('div'); grid.className = 'fx-grid';
+    for (const it of fx.items || []) {
+      const diff = it.prev ? it.value - it.prev : 0;
+      const dir = Math.sign(Math.round(diff * 1e4));
+      const c = document.createElement('div'); c.className = 'fx-card' + (dir > 0 ? ' up' : dir < 0 ? ' down' : '');
+      c.innerHTML = `<div class="fx-top"><b></b><span class="fx-d"></span></div><div class="fx-v"></div><div class="fx-n"></div>`;
+      c.querySelector('b').textContent = it.cc;
+      c.querySelector('.fx-d').textContent = dir ? `${dir > 0 ? '▲' : '▼'} ${fxFmt(Math.abs(diff))}` : '—';
+      c.querySelector('.fx-v').textContent = `${fxFmt(it.value)} ${fx.baseSym || fx.base}`;
+      c.querySelector('.fx-n').textContent = it.name;
+      c.title = it.name;
+      grid.appendChild(c);
+    }
+    if ((fx.items || []).length) box.appendChild(grid);
+  }
+  if (wprefs.bluetooth && wprefs.bluetooth.enabled) {
+    sec('Bluetooth');
+    if (!btList.length) empty(t('Немає підключених пристроїв'));
+    for (const d of btList) {
+      const r = document.createElement('div'); r.className = 'wdg-row';
+      r.innerHTML = `<div class="wr-ico">${btSvg(d.kind)}</div><div class="wr-name"></div>` +
+        (d.battery != null ? `<div class="wr-bat${d.battery <= 20 ? ' low' : ''}"><i style="width:${d.battery}%"></i></div><span class="wr-pct">${d.battery}%</span>` : '');
+      r.querySelector('.wr-name').textContent = d.name;
+      box.appendChild(r);
+    }
+  }
+  if (wprefs.privacy && wprefs.privacy.enabled) {
+    sec(t('Мікрофон і камера'));
+    if (!priv.mic.length && !priv.cam.length) empty(t('Зараз ніхто не використовує'));
+    for (const [list, cls, label] of [[priv.cam, 'cam', t('Камера')], [priv.mic, 'mic', t('Мікрофон')]]) {
+      for (const n of list) {
+        const r = document.createElement('div'); r.className = 'wdg-row';
+        r.innerHTML = `<span class="wr-dot ${cls}"></span><div class="wr-name"></div><span class="wr-tag"></span>`;
+        r.querySelector('.wr-name').textContent = n;
+        r.querySelector('.wr-tag').textContent = label;
+        box.appendChild(r);
+      }
+    }
+  }
+  if (!box.children.length) empty(t('Усі віджети вимкнено в налаштуваннях'));
+}
+$('#wdgBtn').addEventListener('click', e => { e.stopPropagation(); setTab('widgets'); });
+$('#wdgBack').addEventListener('click', e => { e.stopPropagation(); setTab('home'); });
 
 // ───────── Оновлення ─────────
 myland.on('update:notify', n => {

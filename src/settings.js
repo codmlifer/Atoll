@@ -68,6 +68,7 @@ function render(p) {
   const s = p.settings;
   renderLook(s);
   if (typeof renderCalSettings === 'function') { renderCalSettings(); renderDlSettings(); }
+  if (typeof renderWidgetSettings === 'function') renderWidgetSettings();
 
   // Монітори
   const box = $('#displays');
@@ -1054,3 +1055,87 @@ $('#updUnpin').addEventListener('click', async () => {
 $('#eqReactive').addEventListener('change', e => myland.setSettings({ eqReactive: e.target.checked }));
 document.querySelectorAll('#eqStyle button').forEach(b =>
   b.addEventListener('click', async () => render(await myland.setSettings({ eqStyle: b.dataset.v }))));
+
+// ───────── Віджети ─────────
+let fxInfo = { all: [] }, shotDefault = '';
+const W = k => (state && state.settings[k]) || {};
+const saveW = (k, patch) => myland.setSettings({ [k]: { ...W(k), ...patch } }).then(render);
+function renderWidgetSettings() {
+  if (!state) return;
+  const L = W('lyrics'), S = W('shots'), P = W('privacy'), B = W('bluetooth'), O = W('osd'), F = W('fx');
+  $('#wLyr').checked = !!L.enabled; $('#wLyrCompact').checked = !!L.compact; $('#wLyrCompact').disabled = !L.enabled;
+  $('#wShots').checked = !!S.enabled;
+  $('#wShotFolder').textContent = S.folder || shotDefault || T('Зображення\\Screenshots');
+  $('#wShotReset').classList.toggle('hidden', !S.folder);
+  $('#wPriv').checked = !!P.enabled; $('#wPrivToast').checked = !!P.toast; $('#wPrivToast').disabled = !P.enabled;
+  $('#wBt').checked = !!B.enabled; $('#wBtToast').checked = !!B.toast;
+  if (document.activeElement !== $('#wBtLow')) $('#wBtLow').value = B.lowAt || 15;
+  $('#wBtLowVal').textContent = (B.lowAt || 15) + '%';
+  $('#wOsdVol').checked = !!O.volume; $('#wOsdBr').checked = !!O.brightness; $('#wOsdHide').checked = !!O.hideNative;
+  $('#wOsdHide').disabled = !O.volume;
+  $('#wFx').checked = !!F.enabled;
+  renderFxSettings();
+}
+function renderFxSettings() {
+  const F = W('fx');
+  const all = fxInfo.all && fxInfo.all.length ? fxInfo.all : [{ cc: 'UAH', name: T('Українська гривня') }, ...(F.list || []).map(cc => ({ cc, name: cc }))];
+  const base = $('#wFxBase');
+  if (document.activeElement !== base) {
+    base.innerHTML = '';
+    for (const c of all) { const o = document.createElement('option'); o.value = c.cc; o.textContent = `${c.cc} — ${c.name}`; base.appendChild(o); }
+    base.value = F.base || 'UAH';
+  }
+  const cmp = $('#wFxCompact');
+  if (document.activeElement !== cmp) {
+    cmp.innerHTML = '';
+    const none = document.createElement('option'); none.value = ''; none.textContent = T('Не показувати'); cmp.appendChild(none);
+    for (const cc of F.list || []) { const o = document.createElement('option'); o.value = cc; o.textContent = cc; cmp.appendChild(o); }
+    cmp.value = F.compact || '';
+  }
+  const q = $('#wFxSearch').value.trim().toLowerCase();
+  const box = $('#wFxChips');
+  box.innerHTML = '';
+  const list = F.list || [];
+  // вибрані — першими, далі решта за пошуком
+  const sorted = [...all.filter(c => list.includes(c.cc)).sort((a, b) => list.indexOf(a.cc) - list.indexOf(b.cc)), ...all.filter(c => !list.includes(c.cc))];
+  for (const c of sorted) {
+    if (c.cc === (F.base || 'UAH')) continue;
+    if (q && !c.cc.toLowerCase().includes(q) && !String(c.name).toLowerCase().includes(q)) continue;
+    const b = document.createElement('button');
+    b.className = 'fx-chip' + (list.includes(c.cc) ? ' on' : '');
+    b.innerHTML = '<b></b><span></span>';
+    b.querySelector('b').textContent = c.cc;
+    b.querySelector('span').textContent = c.name;
+    b.addEventListener('click', () => {
+      const cur = W('fx').list || [];
+      let next = cur.includes(c.cc) ? cur.filter(x => x !== c.cc) : [...cur, c.cc];
+      if (next.length > 12) { $('#wFxHint').textContent = T('Можна вибрати до 12 валют'); return; }
+      const compact = next.includes(W('fx').compact) ? W('fx').compact : (W('fx').compact ? next[0] || '' : '');
+      saveW('fx', { list: next, compact });
+    });
+    box.appendChild(b);
+  }
+}
+const bindW = (id, key, field) => $(id).addEventListener('change', e => saveW(key, { [field]: e.target.checked }));
+bindW('#wLyr', 'lyrics', 'enabled'); bindW('#wLyrCompact', 'lyrics', 'compact');
+bindW('#wShots', 'shots', 'enabled');
+bindW('#wPriv', 'privacy', 'enabled'); bindW('#wPrivToast', 'privacy', 'toast');
+bindW('#wBt', 'bluetooth', 'enabled'); bindW('#wBtToast', 'bluetooth', 'toast');
+bindW('#wOsdVol', 'osd', 'volume'); bindW('#wOsdBr', 'osd', 'brightness'); bindW('#wOsdHide', 'osd', 'hideNative');
+bindW('#wFx', 'fx', 'enabled');
+let btLowT;
+$('#wBtLow').addEventListener('input', e => {
+  $('#wBtLowVal').textContent = e.target.value + '%';
+  clearTimeout(btLowT); btLowT = setTimeout(() => saveW('bluetooth', { lowAt: Number(e.target.value) }), 200);
+});
+$('#wShotPick').addEventListener('click', async () => { const f = await myland.shotPickFolder(); if (f) saveW('shots', { folder: f }); });
+$('#wShotReset').addEventListener('click', () => saveW('shots', { folder: '' }));
+$('#wFxBase').addEventListener('change', e => {
+  const base = e.target.value, F = W('fx');
+  saveW('fx', { base, list: (F.list || []).filter(x => x !== base), compact: F.compact === base ? '' : F.compact });
+});
+$('#wFxCompact').addEventListener('change', e => saveW('fx', { compact: e.target.value }));
+$('#wFxSearch').addEventListener('input', renderFxSettings);
+myland.on('fx:state', p => { fxInfo = p || fxInfo; renderFxSettings(); });
+myland.fxGet().then(p => { fxInfo = p || fxInfo; renderFxSettings(); });
+myland.shotDefaultFolder().then(p => { shotDefault = p || ''; renderWidgetSettings(); });

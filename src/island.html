@@ -27,6 +27,7 @@
           <img class="c-cover" alt="">
           <div class="eq"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
         </div>
+        <span class="c-lyric hidden"><span class="cl-a"></span><span class="cl-b"></span></span>
         <div class="c-weather">
           <span class="c-wicon">⛅</span><span class="c-temp">--°</span>
         </div>
@@ -36,6 +37,8 @@
         </span>
       </div>
       <div class="c-right">
+        <span class="c-priv hidden"><i class="pv-cam" title="Камера"></i><i class="pv-mic" title="Мікрофон"></i></span>
+        <span class="c-fx hidden"></span>
         <span class="c-event hidden"><i class="c-ev-dot"></i><span class="c-ev-t"></span></span>
         <span class="c-bell hidden">
           <span class="c-bell-apps"></span>
@@ -73,6 +76,27 @@
         <button class="tu-btn" id="tuNotes">Що нового</button>
         <button class="tu-btn primary hidden" id="tuInstall" title="Перезапустити й встановити">Оновити</button>
         <button class="tu-x" id="tuClose" title="Закрити">✕</button>
+      </div>
+      <div class="t-osd" id="tOsd">
+        <div class="to-ico"><svg class="to-vol" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor" stroke="none"/><path class="w1" d="M15.5 9.2a4 4 0 0 1 0 5.6"/><path class="w2" d="M18 6.8a7.5 7.5 0 0 1 0 10.4"/><path class="mx" d="M16 9.5l5 5M21 9.5l-5 5"/></svg><svg class="to-br" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4" fill="currentColor"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></svg></div>
+        <div class="to-bar"><i></i></div>
+        <span class="to-val">0</span>
+      </div>
+      <div class="t-priv" id="tPriv">
+        <span class="tp-dot"></span>
+        <span class="tp-text"></span>
+      </div>
+      <div class="t-bt" id="tBt">
+        <div class="tb-icon"></div>
+        <div class="tb-text"><div class="tb-title"></div><div class="tb-sub"></div></div>
+        <div class="tb-bat"><i></i></div>
+      </div>
+      <div class="t-shot" id="tShot">
+        <img class="ts-img" alt="" title="Відкрити">
+        <div class="ts-text"><div class="ts-title">Знімок екрана</div><div class="ts-sub"></div></div>
+        <button class="tu-btn primary" id="tsSave">Зберегти</button>
+        <button class="tu-btn" id="tsEdit" title="Відкрити в Paint">Змінити</button>
+        <button class="tu-x" id="tsClose" title="Закрити">✕</button>
       </div>
       <div class="t-event" id="tEvent">
         <div class="te-cal"><span class="te-mon"></span><span class="te-day"></span></div>
@@ -172,6 +196,7 @@
           </div>
         </div>
         <div class="e-controls">
+          <button class="btn lyr-btn" id="lyrBtn" title="Текст пісні"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 6h11M4 10.5h11M4 15h7"/><circle cx="17.5" cy="16.5" r="2.5"/><path d="M20 16.5V7l-3 1"/></svg></button>
           <button class="btn vol-btn" id="volBtn" title="Гучність"><svg class="i-vol" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor" stroke="none"/><path class="w1" d="M15.5 9.2a4 4 0 0 1 0 5.6"/><path class="w2" d="M18 6.8a7.5 7.5 0 0 1 0 10.4"/><path class="mx" d="M16 9.5l5 5M21 9.5l-5 5"/></svg></button>
           <button class="btn" data-cmd="prev" title="Попередній">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg>
@@ -215,6 +240,9 @@
             <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/></svg>
             <span class="bell-n hidden">0</span>
           </button>
+          <button class="btn gear" id="wdgBtn" title="Віджети: курси, Bluetooth, мікрофон і камера">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="3.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="3.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/></svg>
+          </button>
           <button class="btn gear" id="gear" title="Налаштування">
             <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8">
               <circle cx="12" cy="12" r="3"/>
@@ -236,6 +264,29 @@
         <button class="n-clear" id="aEdit">Змінити</button>
       </div>
       <div class="a-grid" id="aGrid"></div>
+     </div>
+
+     <!-- Текст пісні -->
+     <div class="pane pane-lyrics">
+      <div class="n-head">
+        <button class="btn n-back" id="lyrBack" title="Назад">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
+        </button>
+        <div class="n-title lyr-head"><span class="lyr-song"></span><span class="lyr-artist"></span></div>
+      </div>
+      <div class="lyr-list" id="lyrList"></div>
+      <div class="lyr-src">LRCLIB</div>
+     </div>
+
+     <!-- Віджети -->
+     <div class="pane pane-widgets">
+      <div class="n-head">
+        <button class="btn n-back" id="wdgBack" title="Назад">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
+        </button>
+        <div class="n-title">Віджети</div>
+      </div>
+      <div class="n-list wdg-list" id="wdgList"></div>
      </div>
 
      <!-- Календар і нагадування -->

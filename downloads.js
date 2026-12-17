@@ -1,6 +1,6 @@
 'use strict';
 // Стеження за завантаженнями браузерів у папці «Завантаження».
-// Chrome / Edge / Opera / Brave / Yandex пишуть «ім'я.crdownload», Firefox — «ім'я.part»,
+// Chrome / Edge / Opera / Brave пишуть «ім'я.crdownload», Firefox — «ім'я.part»,
 // після завершення файл перейменовується на справжнє ім'я.
 const fs = require('fs');
 const path = require('path');

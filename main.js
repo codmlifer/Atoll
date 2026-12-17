@@ -48,6 +48,12 @@ const DEFAULTS = {
   eqReactive: true,         // еквалайзер реагує на справжній звук
   eqStyle: 'bars',          // bars | spectrum | wave | dots | pulse
   updatePin: null,          // закріплена версія після відкату: автооновлення не ставить новішу
+  lyrics: { enabled: true, compact: true },                 // текст пісні; рядок у згорнутому острівці
+  shots: { enabled: true, folder: '' },                     // скріншоти з буфера обміну; '' — «Зображення\Screenshots»
+  privacy: { enabled: true, toast: true },                  // індикатор мікрофона й камери
+  bluetooth: { enabled: true, toast: true, lowAt: 15 },     // підключення пристроїв і низький заряд
+  osd: { volume: true, brightness: true, hideNative: false }, // своє табло гучності/яскравості
+  fx: { enabled: true, base: 'UAH', list: ['USD', 'EUR', 'PLN'], compact: 'USD' }, // курси НБУ
   uiLang: 'uk',             // uk | ru | en
   tuning: {                 // тонкі налаштування
     hoverDelay: 80,         // мс до розгортання при наведенні
@@ -95,7 +101,13 @@ function loadSettings() {
       notifications: { ...DEFAULTS.notifications, ...(saved.notifications || {}) },
       tuning: { ...DEFAULTS.tuning, ...(saved.tuning || {}) },
       calendar: { ...DEFAULTS.calendar, ...(saved.calendar || {}) },
-      downloads: { ...DEFAULTS.downloads, ...(saved.downloads || {}) }
+      downloads: { ...DEFAULTS.downloads, ...(saved.downloads || {}) },
+      lyrics: { ...DEFAULTS.lyrics, ...(saved.lyrics || {}) },
+      shots: { ...DEFAULTS.shots, ...(saved.shots || {}) },
+      privacy: { ...DEFAULTS.privacy, ...(saved.privacy || {}) },
+      bluetooth: { ...DEFAULTS.bluetooth, ...(saved.bluetooth || {}) },
+      osd: { ...DEFAULTS.osd, ...(saved.osd || {}) },
+      fx: { ...DEFAULTS.fx, ...(saved.fx || {}) }
     };
   } catch {
     settings = { ...DEFAULTS };
@@ -408,7 +420,7 @@ function buildTrayMenu() {
     up.status === 'downloaded'
       ? { label: t('Встановити оновлення {v} і перезапустити', { v: up.version }), click: () => updater.install() }
       : { label: t('Перевірити оновлення'), enabled: !['dev', 'not-configured', 'unavailable'].includes(up.status), click: () => updater.check() },
-    { label: t('Перезапустити острівець'), click: () => { recreateIsland('tray'); native.restart(); notifBridge.restart(); } },
+    { label: t('Перезапустити острівець'), click: () => { recreateIsland('tray'); native.restart(); notifBridge.restart(); sysBridge.restart(); } },
     { label: t('Відкрити лог'), click: () => require('electron').shell.openPath(logFile()) },
     { type: 'separator' },
     { label: t('Перезапустити'), click: () => { app.relaunch(); app.exit(0); } },
@@ -432,7 +444,8 @@ function settingsPayload() {
 function updateSettings(patch) {
   const allowed = ['displayId', 'alwaysOnTop', 'offsetY', 'autoStart', 'city',
     'theme', 'accent', 'opacity', 'musicStyle', 'notifications', 'uiLang', 'tuning', 'coverOnline',
-    'volTarget', 'capsIndicator', 'calendar', 'downloads', 'eqReactive', 'eqStyle'];
+    'volTarget', 'capsIndicator', 'calendar', 'downloads', 'eqReactive', 'eqStyle',
+    'lyrics', 'shots', 'privacy', 'bluetooth', 'osd', 'fx'];
   const clean = {};
   const prevCal = settings.calendar;
   for (const k of allowed) if (patch && k in patch) clean[k] = patch[k];
@@ -474,6 +487,7 @@ function updateSettings(patch) {
     clean.tuning = tn;
   }
   if ('calendar' in clean) clean.calendar = cleanCalendar(clean.calendar);
+  cleanWidgets(clean);
   if ('downloads' in clean) {
     const d = { ...settings.downloads, ...(clean.downloads || {}) };
     d.enabled = !!d.enabled;
@@ -508,6 +522,7 @@ function updateSettings(patch) {
     else calTick(true);
   }
   if ('downloads' in clean) dlWatcher.restart();
+  afterWidgets(clean);
   if ('tuning' in clean) applyTuning(patch.tuning || {});
   if ('uiLang' in clean) applyLanguage();
 
@@ -775,6 +790,7 @@ async function pollMedia() {
     media = { ok: false };
   }
   send('state:media', media);
+  onMediaForLyrics();
 }
 
 // Гучність: окремої програми, що грає (якщо знайдено її аудіосесію), або системна
@@ -785,6 +801,7 @@ async function setVolume(v) {
   volBusy = true;
   while (volPending !== null) {
     const val = volPending; volPending = null;
+    ownVolAt = Date.now();
     const r = await native.request('setvol ' + JSON.stringify({ t: settings.volTarget === 'master' ? 'master' : 'app', v: val }));
     if (r && media.ok) {
       media = { ...media, vol: { ...(media.vol || {}), [r.target === 'app' ? 'app' : 'master']: val, target: r.target } };
@@ -1930,6 +1947,344 @@ ipcMain.handle('dl:pick-folder', async () => {
 });
 
 
+// ───────────────────────── Віджети: текст пісні, скріншоти, мікрофон/камера, Bluetooth, гучність/яскравість, курси ─────────────────────────
+const sysBridge = new NativeBridge(nativeScriptPath(), 'sys');
+let sysTimer = null, privTimer = null, btTimer = null, fxTimer = null;
+let ownVolAt = 0;
+
+function widgetPrefs() {
+  return { lyrics: settings.lyrics, shots: { enabled: settings.shots.enabled }, privacy: settings.privacy,
+    bluetooth: settings.bluetooth, osd: settings.osd, fx: settings.fx };
+}
+
+// ── Текст пісні (LRCLIB — відкрита база текстів із часовими мітками) ──
+const lyricsCacheFile = () => path.join(app.getPath('userData'), 'lyrics-cache.json');
+let lyricsCache = null, lyricsKey = '', lyricsNow = null;
+function loadLyricsCache() {
+  if (lyricsCache) return;
+  try { lyricsCache = JSON.parse(fs.readFileSync(lyricsCacheFile(), 'utf8')) || {}; } catch { lyricsCache = {}; }
+}
+function saveLyricsCache() {
+  const keys = Object.keys(lyricsCache);
+  if (keys.length > 300) keys.sort((a, b) => (lyricsCache[a].at || 0) - (lyricsCache[b].at || 0)).slice(0, keys.length - 300).forEach(k => delete lyricsCache[k]);
+  try { fs.writeFileSync(lyricsCacheFile(), JSON.stringify(lyricsCache), 'utf8'); } catch {}
+}
+// назви з YouTube у браузері: «Виконавець - Пісня (Official Video)»
+function cleanTrack(title, artist) {
+  let t0 = String(title || '').replace(/\s*[\(\[][^)\]]*(official|video|audio|lyric|visuali[sz]er|music video|mv|hd|4k|remaster)[^)\]]*[\)\]]/gi, '')
+    .replace(/\s*\|.*$/, '').trim();
+  let a = String(artist || '').replace(/\s*-\s*Topic$/i, '').replace(/VEVO$/i, '').trim();
+  const m = /^(.+?)\s+[-–—]\s+(.+)$/.exec(t0);
+  if (m && (!a || t0.toLowerCase().startsWith(a.toLowerCase()) || /youtube|chrome|edge|firefox|opera/i.test(media.app || ''))) { a = m[1].trim(); t0 = m[2].trim(); }
+  a = a.split(/\s*(?:,|&| feat\.? | ft\.? | x )\s*/i)[0];
+  return { title: t0, artist: a };
+}
+function parseLrc(text) {
+  const out = [];
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const tags = [...line.matchAll(/\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]/g)];
+    if (!tags.length) continue;
+    const txt = line.replace(/\[[^\]]*\]/g, '').trim();
+    for (const m of tags) {
+      const ms = (+m[1] * 60 + +m[2]) * 1000 + (m[3] ? Math.round(+('0.' + m[3]) * 1000) : 0);
+      out.push([ms, txt]);
+    }
+  }
+  return out.sort((a, b) => a[0] - b[0]);
+}
+async function lrclib(pathq) {
+  const res = await net.fetch('https://lrclib.net' + pathq, { headers: { 'User-Agent': `Atoll/${app.getVersion()} (https://github.com/codmlifer/Atoll)` } });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error('LRCLIB ' + res.status);
+  return res.json();
+}
+async function fetchLyrics(m) {
+  const { title, artist } = cleanTrack(m.title, m.artist);
+  if (!title) return { found: false };
+  const key = (artist + '|' + title).toLowerCase();
+  loadLyricsCache();
+  const c = lyricsCache[key];
+  if (c && (c.found || Date.now() - c.at < 86400000)) return c;
+  let r = null;
+  const q = new URLSearchParams({ track_name: title, artist_name: artist });
+  if (m.album) q.set('album_name', m.album);
+  if (m.duration > 0) q.set('duration', String(Math.round(m.duration)));
+  try { r = await lrclib('/api/get?' + q); } catch (e) { log('текст пісні:', e.message); }
+  if (!r || (!r.syncedLyrics && !r.plainLyrics)) {
+    const sq = new URLSearchParams(artist ? { track_name: title, artist_name: artist } : { q: title });
+    try {
+      const list = await lrclib('/api/search?' + sq) || [];
+      const dur = m.duration || 0;
+      const ok = list.filter(x => !dur || !x.duration || Math.abs(x.duration - dur) < 6);
+      r = ok.find(x => x.syncedLyrics) || ok.find(x => x.plainLyrics) || null;
+    } catch (e) { log('текст пісні (пошук):', e.message); }
+  }
+  const res = r && (r.syncedLyrics || r.plainLyrics)
+    ? { found: true, synced: r.syncedLyrics ? parseLrc(r.syncedLyrics) : [], plain: r.plainLyrics ? r.plainLyrics.split(/\r?\n/) : [], instrumental: !!r.instrumental, at: Date.now() }
+    : { found: false, at: Date.now() };
+  lyricsCache[key] = res;
+  saveLyricsCache();
+  log('текст пісні:', artist, '—', title, res.found ? (res.synced.length ? 'синхронізований' : 'без міток часу') : 'не знайдено');
+  return res;
+}
+function onMediaForLyrics() {
+  if (!settings.lyrics.enabled || !media.ok || !media.title) return;
+  const key = `${media.title}|${media.artist}`;
+  if (key === lyricsKey) return;
+  lyricsKey = key;
+  lyricsNow = { key, status: 'loading' };
+  send('lyrics', lyricsNow);
+  fetchLyrics(media).then(r => {
+    if (lyricsKey !== key) return;
+    lyricsNow = { key, status: r.found ? 'ok' : 'none', synced: r.synced || [], plain: r.plain || [] };
+    send('lyrics', lyricsNow);
+  }).catch(e => log('текст пісні:', e.message));
+}
+
+// ── Скріншоти: нове зображення в буфері обміну (Win+Shift+S, PrtSc, «Ножиці») ──
+let clipSeq = null, lastShotHash = '';
+const shots = new Map();     // id → { png, w, h, at, saved }
+function handleClipImage() {
+  const { clipboard } = require('electron');
+  const img = clipboard.readImage();
+  if (img.isEmpty()) return;
+  const { width, height } = img.getSize();
+  if (width < 32 || height < 32) return;
+  const png = img.toPNG();
+  const hash = require('crypto').createHash('sha1').update(png).digest('hex');
+  if (hash === lastShotHash) return;
+  lastShotHash = hash;
+  const id = 's' + Date.now().toString(36);
+  shots.set(id, { png, w: width, h: height, at: Date.now() });
+  while (shots.size > 5) shots.delete(shots.keys().next().value);
+  const thumb = (width / height > 2.6 ? img.resize({ width: 300 }) : img.resize({ height: 116 })).toDataURL();
+  log('скріншот у буфері:', width + '×' + height);
+  send('shot:new', { id, thumb, w: width, h: height });
+}
+function shotName(at) {
+  const d = new Date(at), p = n => String(n).padStart(2, '0');
+  return `${t('Знімок екрана')} ${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}.png`;
+}
+function shotFolder() { return settings.shots.folder || path.join(app.getPath('pictures'), 'Screenshots'); }
+function saveShot(id, temp) {
+  const s = shots.get(String(id));
+  if (!s) return null;
+  if (!temp && s.saved && fs.existsSync(s.saved)) return s.saved;
+  const dir = temp ? path.join(app.getPath('temp'), 'atoll-shots') : shotFolder();
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, shotName(s.at));
+  fs.writeFileSync(file, s.png);
+  if (!temp) s.saved = file;
+  return file;
+}
+ipcMain.handle('shot:save', (_e, id) => {
+  try { const f = saveShot(id, false); if (f) log('скріншот збережено:', f); return f ? { ok: true, path: f } : { ok: false }; }
+  catch (e) { return { ok: false, error: e.message }; }
+});
+ipcMain.on('shot:show', (_e, id) => { const s = shots.get(String(id)); if (s && s.saved) require('electron').shell.showItemInFolder(s.saved); });
+ipcMain.on('shot:open', (_e, id) => {
+  try { const s = shots.get(String(id)); const f = (s && s.saved) || saveShot(id, true); if (f) require('electron').shell.openPath(f); } catch (e) { log('скріншот:', e.message); }
+});
+ipcMain.on('shot:edit', (_e, id) => {
+  try {
+    const s = shots.get(String(id)); const f = (s && s.saved) || saveShot(id, true);
+    if (f) spawn('mspaint.exe', [f], { detached: true, stdio: 'ignore' }).unref();
+  } catch (e) { log('скріншот:', e.message); }
+});
+ipcMain.handle('shot:pick-folder', async () => {
+  const { dialog } = require('electron');
+  const r = await dialog.showOpenDialog(settingsWin && !settingsWin.isDestroyed() ? settingsWin : undefined, { properties: ['openDirectory'], defaultPath: shotFolder() });
+  return r.canceled || !r.filePaths[0] ? null : r.filePaths[0];
+});
+ipcMain.handle('shot:default-folder', () => path.join(app.getPath('pictures'), 'Screenshots'));
+
+// ── Гучність і яскравість (своє табло замість стандартного) ──
+let lastVol = null, lastMute = null, lastBr = null, osdHidden = false;
+async function sysTick() {
+  if (busy.sys) return;
+  busy.sys = true;
+  const o = settings.osd;
+  const wantHide = !!(o.volume && o.hideNative);
+  const arg = { br: !!o.brightness, hideOsd: wantHide, restoreOsd: !wantHide && osdHidden };
+  const r = await sysBridge.request('tick ' + JSON.stringify(arg));
+  busy.sys = false;
+  if (!r || !r.ok) return;
+  osdHidden = wantHide;
+  // буфер обміну
+  if (clipSeq === null) clipSeq = r.clipSeq;
+  else if (r.clipSeq !== clipSeq) {
+    clipSeq = r.clipSeq;
+    if (r.clipImg && settings.shots.enabled) { try { handleClipImage(); } catch (e) { log('скріншот:', e.message); } }
+  }
+  // гучність
+  if (typeof r.vol === 'number' && r.vol >= 0) {
+    const changed = lastVol !== null && (Math.abs(r.vol - lastVol) > 0.004 || r.muted !== lastMute);
+    lastVol = r.vol; lastMute = r.muted;
+    if (changed && o.volume && Date.now() - ownVolAt > 1500) send('osd', { kind: 'vol', v: r.vol, muted: !!r.muted });
+  }
+  // яскравість
+  if (typeof r.br === 'number' && r.br >= 0) {
+    const changed = lastBr !== null && r.br !== lastBr;
+    lastBr = r.br;
+    if (changed && o.brightness) send('osd', { kind: 'br', v: r.br / 100 });
+  }
+}
+
+// ── Мікрофон і камера ──
+let privNow = { mic: [], cam: [] };
+async function privTick() {
+  if (busy.priv || !settings.privacy.enabled) {
+    if (!settings.privacy.enabled && (privNow.mic.length || privNow.cam.length)) { privNow = { mic: [], cam: [] }; send('priv:state', privNow); }
+    return;
+  }
+  busy.priv = true;
+  const self = path.basename(process.execPath, '.exe').toLowerCase();
+  const r = await sysBridge.request('privacy ' + self);
+  busy.priv = false;
+  if (!r || !r.ok) return;
+  const next = { mic: (r.mic || []).filter(Boolean), cam: (r.cam || []).filter(Boolean) };
+  if (JSON.stringify(next) !== JSON.stringify(privNow)) {
+    const started = { mic: next.mic.filter(x => !privNow.mic.includes(x)), cam: next.cam.filter(x => !privNow.cam.includes(x)) };
+    privNow = next;
+    log('мікрофон:', next.mic.join(', ') || '—', '· камера:', next.cam.join(', ') || '—');
+    send('priv:state', { ...privNow, started, toast: settings.privacy.toast });
+  }
+}
+
+// ── Bluetooth ──
+let btNow = null;           // null — ще не було першої відповіді (без тостів на старті)
+const btLow = new Set();
+function btKind(d) {
+  const n = (d.name || '').toLowerCase();
+  if (d.major === 4 || /buds|pods|head|ear|наушн|навушн|jbl|sony wh|wf-|bose|speaker|колонк|soundcore/.test(n)) return 'audio';
+  if (/mouse|миш|мыш|mx master|keyboard|клав|keys/.test(n)) return /mouse|миш|мыш|master/.test(n) ? 'mouse' : 'keyboard';
+  if (d.major === 2 || /phone|iphone|galaxy|pixel|redmi|xiaomi/.test(n)) return 'phone';
+  if (/watch|band|годинн/.test(n)) return 'watch';
+  if (/controller|gamepad|xbox|dualsense|джойст/.test(n)) return 'gamepad';
+  return d.major === 5 ? 'keyboard' : 'other';
+}
+async function btTick() {
+  if (busy.bt || !settings.bluetooth.enabled) return;
+  busy.bt = true;
+  const r = await sysBridge.request('bt');
+  busy.bt = false;
+  if (!r || !r.ok || r.pending) return;
+  const list = (r.devices || []).map(d => ({ id: d.id, name: d.name || 'Bluetooth', battery: d.battery >= 0 ? d.battery : null, kind: btKind(d) }));
+  const prev = btNow;
+  btNow = list;
+  if (prev) {
+    const t0 = settings.bluetooth.toast;
+    for (const d of list) if (!prev.some(p => p.id === d.id)) { log('Bluetooth: підключено', d.name, d.battery != null ? d.battery + '%' : ''); if (t0) send('bt:event', { type: 'connected', device: d }); }
+    for (const p of prev) if (!list.some(d => d.id === p.id)) { log('Bluetooth: відключено', p.name); if (t0) send('bt:event', { type: 'disconnected', device: p }); btLow.delete(p.id); }
+    for (const d of list) {
+      const low = d.battery != null && d.battery <= settings.bluetooth.lowAt;
+      if (low && !btLow.has(d.id)) { btLow.add(d.id); send('bt:event', { type: 'low', device: d }); }
+      else if (!low) btLow.delete(d.id);
+    }
+  } else list.forEach(d => { if (d.battery != null && d.battery <= settings.bluetooth.lowAt) btLow.add(d.id); });
+  if (r.error) log('Bluetooth:', r.error);
+  if (JSON.stringify(prev) !== JSON.stringify(list)) send('bt:state', list);
+}
+
+// ── Курси валют (офіційні курси НБУ) ──
+const FX_SYMBOL = { USD: '$', EUR: '€', GBP: '£', PLN: 'zł', JPY: '¥', CNY: '¥', CHF: '₣', CZK: 'Kč', UAH: '₴', TRY: '₺', ILS: '₪', INR: '₹', KZT: '₸', GEL: '₾', MDL: 'L', CAD: 'C$', AUD: 'A$', SEK: 'kr', NOK: 'kr', DKK: 'kr', HUF: 'Ft', RON: 'lei' };
+let fxData = null;   // { date, rates: {CC: {rate, name}}, prev: {CC: rate} }
+const fxFile = () => path.join(app.getPath('userData'), 'fx-cache.json');
+async function nbu(dateStr) {
+  const url = 'https://bank.gov.ua/NBUStatService/v1/statdirectory/exchange?json' + (dateStr ? '&date=' + dateStr : '');
+  const res = await net.fetch(url, { headers: { 'User-Agent': 'Atoll' } });
+  if (!res.ok) throw new Error('НБУ ' + res.status);
+  return res.json();
+}
+async function refreshFx() {
+  if (!settings.fx.enabled) return;
+  try {
+    const cur = await nbu();
+    if (!Array.isArray(cur) || !cur.length) throw new Error('порожня відповідь');
+    const rates = {};
+    for (const x of cur) rates[x.cc] = { rate: x.rate, name: x.txt };
+    const [d, m, y] = String(cur[0].exchangedate).split('.').map(Number);
+    const prevDay = new Date(y, m - 1, d - 1);
+    const ds = `${prevDay.getFullYear()}${String(prevDay.getMonth() + 1).padStart(2, '0')}${String(prevDay.getDate()).padStart(2, '0')}`;
+    const prev = {};
+    try { for (const x of await nbu(ds)) prev[x.cc] = x.rate; } catch {}
+    fxData = { date: cur[0].exchangedate, rates, prev, at: Date.now() };
+    try { fs.writeFileSync(fxFile(), JSON.stringify(fxData), 'utf8'); } catch {}
+    log('курси НБУ на', fxData.date, ': валют', cur.length);
+  } catch (e) {
+    log('курси валют:', e.message);
+    if (!fxData) { try { fxData = JSON.parse(fs.readFileSync(fxFile(), 'utf8')); } catch {} }
+  }
+  sendFx();
+}
+function fxPayload() {
+  const f = settings.fx;
+  if (!fxData) return { enabled: f.enabled, items: [], all: [], base: f.base };
+  const R = cc => cc === 'UAH' ? 1 : (fxData.rates[cc] && fxData.rates[cc].rate);
+  const P = cc => cc === 'UAH' ? 1 : fxData.prev[cc];
+  const base = R(f.base) ? f.base : 'UAH';
+  const items = f.list.filter(cc => cc !== base && R(cc)).map(cc => {
+    const v = R(cc) / R(base), pv = P(cc) && P(base) ? P(cc) / P(base) : null;
+    return { cc, name: cc === 'UAH' ? t('Українська гривня') : fxData.rates[cc].name, sym: FX_SYMBOL[cc] || '', value: v, prev: pv };
+  });
+  const all = [{ cc: 'UAH', name: t('Українська гривня') }, ...Object.entries(fxData.rates).map(([cc, x]) => ({ cc, name: x.name }))]
+    .sort((a, b) => a.cc.localeCompare(b.cc));
+  return { enabled: f.enabled, date: fxData.date, base, baseSym: FX_SYMBOL[base] || base, items, all, compact: f.compact };
+}
+function sendFx() {
+  const p = fxPayload();
+  send('fx:state', p);
+  if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send('fx:state', p);
+}
+ipcMain.handle('fx:get', () => fxPayload());
+
+function sendWidgets() {
+  send('state:widgets', widgetPrefs());
+  if (lyricsNow) send('lyrics', lyricsNow);
+  send('priv:state', privNow);
+  if (btNow) send('bt:state', btNow);
+  send('fx:state', fxPayload());
+}
+function startWidgets() {
+  if (!IS_WIN) return;
+  sysBridge.start();
+  sysTimer = setInterval(sysTick, 250);
+  privTimer = setInterval(privTick, 1500);
+  btTimer = setInterval(btTick, 4000);
+  setTimeout(refreshFx, 4000);
+  fxTimer = setInterval(refreshFx, 60 * 60 * 1000);
+}
+function stopWidgets() {
+  [sysTimer, privTimer, btTimer, fxTimer].forEach(clearInterval);
+  sysBridge.stop();
+}
+function cleanWidgets(clean) {
+  const B = v => !!v;
+  if ('lyrics' in clean) { const l = { ...settings.lyrics, ...clean.lyrics }; clean.lyrics = { enabled: B(l.enabled), compact: B(l.compact) }; }
+  if ('shots' in clean) {
+    const s = { ...settings.shots, ...clean.shots };
+    clean.shots = { enabled: B(s.enabled), folder: typeof s.folder === 'string' && (!s.folder || path.isAbsolute(s.folder)) ? s.folder : '' };
+  }
+  if ('privacy' in clean) { const p = { ...settings.privacy, ...clean.privacy }; clean.privacy = { enabled: B(p.enabled), toast: B(p.toast) }; }
+  if ('bluetooth' in clean) {
+    const b = { ...settings.bluetooth, ...clean.bluetooth };
+    clean.bluetooth = { enabled: B(b.enabled), toast: B(b.toast), lowAt: Math.max(5, Math.min(50, Math.round(Number(b.lowAt) || 15))) };
+  }
+  if ('osd' in clean) { const o = { ...settings.osd, ...clean.osd }; clean.osd = { volume: B(o.volume), brightness: B(o.brightness), hideNative: B(o.hideNative) }; }
+  if ('fx' in clean) {
+    const f = { ...settings.fx, ...clean.fx };
+    const cc = x => /^[A-Z]{3}$/.test(String(x)) ? String(x) : null;
+    const list = [...new Set((Array.isArray(f.list) ? f.list : []).map(cc).filter(Boolean))].slice(0, 12);
+    clean.fx = { enabled: B(f.enabled), base: cc(f.base) || 'UAH', list, compact: f.compact && list.includes(f.compact) ? f.compact : '' };
+  }
+}
+function afterWidgets(clean) {
+  if (['lyrics', 'shots', 'privacy', 'bluetooth', 'osd', 'fx'].some(k => k in clean)) send('state:widgets', widgetPrefs());
+  if ('lyrics' in clean && settings.lyrics.enabled) { lyricsKey = ''; onMediaForLyrics(); }
+  if ('fx' in clean) { if (settings.fx.enabled && !fxData) refreshFx(); else sendFx(); }
+  if ('bluetooth' in clean && !settings.bluetooth.enabled) { btNow = null; send('bt:state', []); }
+}
+
 ipcMain.handle('app:reset', () => {
   // скидаємо лише налаштування; історію сповіщень і сесію Telegram не чіпаємо
   const keep = { calendar: settings.calendar, city: settings.city, favorites: settings.favorites, autoStart: settings.autoStart, runKeyMigrated: settings.runKeyMigrated, lastRunVersion: settings.lastRunVersion };
@@ -2039,6 +2394,7 @@ function recoverAfterWake(reason) {
     recreateIsland('wake: ' + reason);   // нове вікно замість «латання» старого
     native.restart();                    // свіжий зв'язок із медіа-сесіями Windows
     notifBridge.restart();
+    sysBridge.restart();
     tgApi.ensureConnected();
   }, 1500);
 }
@@ -2055,6 +2411,7 @@ ipcMain.on('island:ready', () => {
   send('state:platform', { platform: process.platform });
   send('cal:state', calPayload());
   send('dl:state', dlWatcher.snapshot());
+  sendWidgets();
 });
 ipcMain.on('media:cmd', (_e, cmd) => mediaCommand(cmd));
 ipcMain.on('settings:open', (_e, section) => openSettings(section));
@@ -2119,6 +2476,7 @@ app.whenReady().then(() => {
   setTimeout(() => refreshCalendars(false), 2500);
   calTimer = setInterval(() => calTick(false), 15000);
   dlWatcher.start();
+  startWidgets();
 });
 
 app.on('second-instance', openSettings);
@@ -2130,6 +2488,7 @@ app.on('before-quit', () => {
   clearTimeout(weatherTimer);
   clearInterval(calTimer);
   dlWatcher.stop();
+  stopWidgets();
   native.stop();
   notifBridge.stop();
 });

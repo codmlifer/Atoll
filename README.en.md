@@ -28,6 +28,8 @@
 | ⌨️ **Language & Caps Lock** | Current keyboard layout, ⇪ Caps Lock badge and a hint on every switch |
 | 🔔 **Notifications** | Windows notifications appear in the island, with a history grouped by app and an unread counter |
 | 📅 **Calendar** | Events from Google, Outlook or iCloud, reminders with a “Join” button (Meet, Zoom, Teams), your own reminders |
+| 🎤 **Lyrics** | Time-synced lyrics from LRCLIB: a line in the collapsed island and the full text |
+| 🧩 **Widgets** | Screenshots, microphone and camera, Bluetooth with battery, volume/brightness indicator, NBU exchange rates |
 | ⬇️ **Downloads** | Browser download progress, plus “Open” / “Folder” buttons when done |
 | ✈️ **Telegram direct** | Instant messages with avatars, replies, read receipts, incoming calls |
 | 🚀 **Favorite apps** | App tiles in the island, launch with one click; add from the Start menu or by drag-and-drop |

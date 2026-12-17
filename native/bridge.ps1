@@ -1,7 +1,9 @@
 ﻿# MyLand native bridge (Windows PowerShell 5.1)
 # Протокол: одна команда в рядку на stdin -> один рядок JSON на stdout.
 # Команди: lang | media | toggle | next | prev | ping | vol | setvol {json} | notifs | nremove <id> | naccess | tgstatus
-# Режими: main (мова, музика) і notif (лише сповіщення — окремий процес, щоб не чекати в черзі)
+#          tick {json} | privacy <self> | bt
+# Режими: main (мова, музика), notif (лише сповіщення) і sys (буфер обміну, мікрофон/камера, гучність,
+#         яскравість, Bluetooth) — окремі процеси, щоб не чекати одне одного в черзі
 param([string]$Mode = 'main')
 
 $ErrorActionPreference = 'SilentlyContinue'
@@ -162,7 +164,7 @@ function Await($WinRtTask, $ResultType, $TimeoutMs = 2000) {
 }
 
 $mgr = $null
-if ($Mode -ne 'notif') { try {
+if ($Mode -eq 'main') { try {
     $null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime]
     $null = [Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType = WindowsRuntime]
     $mgr = Await ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]) 8000
@@ -485,6 +487,176 @@ function Remove-Notif($id) {
     catch { return @{ ok = $false; error = $_.Exception.Message } }
 }
 
+# ---------- Системні датчики (режим sys): буфер обміну, мікрофон/камера, гучність, яскравість, Bluetooth ----------
+if ($Mode -eq 'sys') {
+Add-Type -ReferencedAssemblies 'System.Management' @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using Microsoft.Win32;
+public static class AtollSys {
+    [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
+    [DllImport("user32.dll")] public static extern bool IsClipboardFormatAvailable(uint format);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int cmd);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
+
+    // ── буфер обміну: чи з'явилось нове зображення ──
+    public static bool ClipHasImage() { return IsClipboardFormatAvailable(8) || IsClipboardFormatAvailable(17) || IsClipboardFormatAvailable(2); }
+
+    // ── хто зараз використовує мікрофон / камеру (журнал доступу Windows) ──
+    static Dictionary<string, string> nameCache = new Dictionary<string, string>();
+    static string Pretty(string key, bool nonPackaged) {
+        string n;
+        if (nameCache.TryGetValue(key, out n)) return n;
+        if (nonPackaged) {
+            string path = key.Replace('#', '\\');
+            n = System.IO.Path.GetFileNameWithoutExtension(path);
+            try {
+                if (System.IO.File.Exists(path)) {
+                    var vi = System.Diagnostics.FileVersionInfo.GetVersionInfo(path);
+                    if (!string.IsNullOrWhiteSpace(vi.FileDescription)) n = vi.FileDescription.Trim();
+                }
+            } catch {}
+        } else {
+            n = key.Split('_')[0];
+            int dot = n.LastIndexOf('.');
+            if (dot >= 0 && dot < n.Length - 1) n = n.Substring(dot + 1);
+        }
+        nameCache[key] = n;
+        return n;
+    }
+    static bool InUse(RegistryKey k) {
+        try {
+            object s = k.GetValue("LastUsedTimeStart"), e = k.GetValue("LastUsedTimeStop");
+            return s != null && Convert.ToInt64(s) > 0 && e != null && Convert.ToInt64(e) == 0;
+        } catch { return false; }
+    }
+    public static string[] Users(string cap, string selfName) {
+        var res = new List<string>();
+        string root = @"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\" + cap;
+        foreach (var hive in new[] { Registry.CurrentUser, Registry.LocalMachine }) {
+            try {
+                using (var rk = hive.OpenSubKey(root)) {
+                    if (rk == null) continue;
+                    foreach (var sub in rk.GetSubKeyNames()) {
+                        using (var k = rk.OpenSubKey(sub)) {
+                            if (k == null) continue;
+                            if (sub == "NonPackaged") {
+                                foreach (var np in k.GetSubKeyNames()) {
+                                    if (!string.IsNullOrEmpty(selfName) && np.ToLowerInvariant().Contains(selfName)) continue;
+                                    using (var kk = k.OpenSubKey(np)) if (kk != null && InUse(kk)) { var p = Pretty(np, true); if (!res.Contains(p)) res.Add(p); }
+                                }
+                            } else if (InUse(k)) { var p = Pretty(sub, false); if (!res.Contains(p)) res.Add(p); }
+                        }
+                    }
+                }
+            } catch {}
+        }
+        return res.ToArray();
+    }
+
+    // ── яскравість вбудованого екрана (ноутбуки); зовнішні монітори Windows так не віддає ──
+    static bool brOk = true; static int brLast = -1; static DateTime brAt = DateTime.MinValue;
+    public static int Brightness() {
+        if (!brOk) return -1;
+        if ((DateTime.Now - brAt).TotalMilliseconds < 700) return brLast;
+        brAt = DateTime.Now;
+        try {
+            using (var s = new System.Management.ManagementObjectSearcher(@"root\WMI", "SELECT CurrentBrightness FROM WmiMonitorBrightness")) {
+                foreach (System.Management.ManagementObject o in s.Get()) { brLast = Convert.ToInt32(o["CurrentBrightness"]); return brLast; }
+            }
+            brOk = false;
+        } catch { brOk = false; }
+        return -1;
+    }
+
+    // ── стандартне вікно гучності Windows 10 (у Windows 11 його так сховати не можна) ──
+    public static int HideNativeOsd(bool hide) {
+        IntPtr host = IntPtr.Zero;
+        while ((host = FindWindowEx(IntPtr.Zero, host, "NativeHWNDHost", "")) != IntPtr.Zero) {
+            if (FindWindowEx(host, IntPtr.Zero, "DirectUIHWND", "") != IntPtr.Zero) {
+                if (hide) { if (IsWindowVisible(host)) ShowWindow(host, 6); }   // SW_MINIMIZE
+                else ShowWindow(host, 9);                                     // SW_RESTORE
+                return 1;
+            }
+        }
+        return 0;
+    }
+}
+"@
+
+# Bluetooth через WinRT, без блокування: запит запускається, результат забираємо наступним викликом
+$null = [Windows.Devices.Enumeration.DeviceInformation, Windows.Devices.Enumeration, ContentType = WindowsRuntime]
+$null = [Windows.Devices.Enumeration.DeviceInformationCollection, Windows.Devices.Enumeration, ContentType = WindowsRuntime]
+$script:btAep = $null; $script:btBat = $null; $script:btLast = @(); $script:btErr = ''
+$asTaskColl = $asTaskGeneric.MakeGenericMethod([Windows.Devices.Enumeration.DeviceInformationCollection])
+function Start-BtQuery {
+    $aqs = 'System.Devices.Aep.IsPaired:=System.StructuredQueryType.Boolean#True AND (System.Devices.Aep.ProtocolId:="{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}" OR System.Devices.Aep.ProtocolId:="{bb7bb05e-5972-42b5-94fc-76eaa7084d49}")'
+    [string[]]$props = @('System.Devices.Aep.IsConnected', 'System.Devices.Aep.DeviceAddress', 'System.Devices.Aep.Bluetooth.Cod.Major', 'System.Devices.Aep.ProtocolId')
+    $op = [Windows.Devices.Enumeration.DeviceInformation]::FindAllAsync($aqs, $props, [Windows.Devices.Enumeration.DeviceInformationKind]::AssociationEndpoint)
+    $script:btAep = $asTaskColl.Invoke($null, @($op))
+    $script:btStart = Get-Date
+    # заряд — окремим запитом; якщо Windows його не підтримує, просто без відсотків
+    $script:btBat = $null
+    try {
+        [string[]]$bprops = @('{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2')
+        $op2 = [Windows.Devices.Enumeration.DeviceInformation]::FindAllAsync('"{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2":<>[]', $bprops, [Windows.Devices.Enumeration.DeviceInformationKind]::Device)
+        $script:btBat = $asTaskColl.Invoke($null, @($op2))
+    } catch { $script:btBat = $null }
+}
+function Get-Bt {
+    if ($null -eq $script:btAep) { try { Start-BtQuery } catch { $script:btErr = $_.Exception.Message }; return @{ ok = $true; pending = $true; devices = $script:btLast; error = $script:btErr } }
+    if (-not $script:btAep.IsCompleted -or ($script:btBat -and -not $script:btBat.IsCompleted)) {
+        if (((Get-Date) - $script:btStart).TotalSeconds -gt 15) { $script:btAep = $null; $script:btBat = $null; $script:btErr = 'timeout' }
+        return @{ ok = $true; pending = $true; devices = $script:btLast }
+    }
+    $bat = @{}
+    if ($script:btBat -and -not $script:btBat.IsFaulted) {
+        foreach ($d in $script:btBat.Result) {
+            try {
+                $v = $d.Properties['{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2']
+                $m = [regex]::Match($d.Id, '([0-9A-Fa-f]{12})(?:_|&|$|\\)')
+                if ($null -ne $v -and $m.Success) { $bat[$m.Groups[1].Value.ToLower()] = [int]$v }
+            } catch {}
+        }
+    }
+    $list = @()
+    if (-not $script:btAep.IsFaulted) {
+        foreach ($d in $script:btAep.Result) {
+            try {
+                $conn = [bool]$d.Properties['System.Devices.Aep.IsConnected']
+                if (-not $conn) { continue }
+                $addr = ([string]$d.Properties['System.Devices.Aep.DeviceAddress']) -replace '[:\-]', ''
+                $addr = $addr.ToLower()
+                $major = $d.Properties['System.Devices.Aep.Bluetooth.Cod.Major']
+                $le = ([string]$d.Properties['System.Devices.Aep.ProtocolId']) -match 'bb7bb05e'
+                $b = if ($bat.ContainsKey($addr)) { $bat[$addr] } else { -1 }
+                $list += @{ id = $addr; name = [string]$d.Name; major = if ($null -ne $major) { [int]$major } else { -1 }; le = $le; battery = $b }
+            } catch {}
+        }
+        $script:btErr = ''
+    } else { $script:btErr = [string]$script:btAep.Exception.InnerException.Message }
+    $script:btLast = $list
+    $script:btAep = $null; $script:btBat = $null
+    return @{ ok = $true; devices = $list; error = $script:btErr }
+}
+}
+
+function Get-Tick($json) {
+    $o = @{}; try { $o = $json | ConvertFrom-Json } catch {}
+    if ($o.hideOsd) { $null = [AtollSys]::HideNativeOsd($true) }
+    elseif ($o.restoreOsd) { $null = [AtollSys]::HideNativeOsd($false) }
+    return @{
+        ok = $true
+        clipSeq = [AtollSys]::GetClipboardSequenceNumber()
+        clipImg = [AtollSys]::ClipHasImage()
+        vol = [math]::Round([AtollAudio]::GetMaster(), 3)
+        muted = [AtollAudio]::GetMasterMute()
+        br = if ($o.br) { [AtollSys]::Brightness() } else { -1 }
+    }
+}
+
 # ---------- Головний цикл ----------
 while ($true) {
     $line = [Console]::In.ReadLine()
@@ -505,6 +677,9 @@ while ($true) {
                 $out = @{ running = [bool]$p; path = $tgPath }
             }
             'ping'   { $out = @{ ok = $true; smtc = [bool]$mgr } }
+            'tick'   { $out = Get-Tick $arg }
+            'privacy' { $out = @{ ok = $true; mic = @([AtollSys]::Users('microphone', $arg)); cam = @([AtollSys]::Users('webcam', $arg)) } }
+            'bt'     { $out = Get-Bt }
             'lang'   { $out = Get-Lang }
             'vol'    { $k = ''; $ss = Get-Session; if ($ss) { try { $k = Get-AppKey $ss.SourceAppUserModelId } catch {} }; $out = Get-Vol $k; $out.ok = $true }
             'setvol' { $out = Set-Vol $arg }
