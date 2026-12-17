@@ -3,3 +3,4 @@ dist/
 debug.log
 *.log
 build/release-notes.md
+for_developer.txt

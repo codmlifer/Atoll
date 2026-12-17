@@ -41,6 +41,9 @@ function renderLook(s) {
   $('#coverOnline').checked = s.coverOnline !== false;
   document.querySelectorAll('#volTarget button').forEach(b => b.classList.toggle('sel', b.dataset.v === (s.volTarget || 'app')));
   $('#capsIndicator').checked = s.capsIndicator !== false;
+  $('#eqReactive').checked = s.eqReactive !== false;
+  document.querySelectorAll('#eqStyle button').forEach(b => b.classList.toggle('sel', b.dataset.v === (s.eqStyle || 'bars')));
+  if (typeof renderPin === 'function') renderPin();
 }
 
 let accT;
@@ -435,6 +438,8 @@ const UPD_TEXT = {
   available: 'Знайдено версію {v}, завантаження…',
   downloading: 'Завантаження версії {v}: {p}%',
   downloaded: 'Версію {v} завантажено — встановиться під час перезапуску',
+  pinned: 'Закріплено поточну версію — автооновлення вимкнено',
+  'pinned-available': 'Вийшла версія {v}, але автооновлення вимкнено: закріплено поточну версію',
   error: 'Помилка: {e}'
 };
 function renderUpdate(st) {
@@ -779,7 +784,11 @@ $('#updNotes').addEventListener('click', () => {
   const st = window.__updState || {};
   openNotes(['available', 'downloading', 'downloaded'].includes(st.status) ? 'update' : 'current');
 });
-document.addEventListener('keydown', e => { if (e.key === 'Escape') $('#notesModal').classList.add('hidden'); });
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  $('#notesModal').classList.add('hidden');
+  if (!verBusy) $('#verModal').classList.add('hidden');
+});
 
 // ───────── Календар ─────────
 let calStatus = { feeds: [] };
@@ -923,3 +932,125 @@ $('#dlAddFolder').addEventListener('click', async () => {
 // ───────── Сповіщення: групування й лічильник ─────────
 $('#nGroupByApp').addEventListener('change', e => myland.setSettings({ notifications: { groupByApp: e.target.checked } }));
 $('#nCompactCounter').addEventListener('change', e => myland.setSettings({ notifications: { compactCounter: e.target.checked } }));
+
+// ───────── Інші версії (відкат) ─────────
+let verData = null, verBusy = null;
+const verDate = d => d ? new Date(d).toLocaleDateString(I18N.locale(), { day: 'numeric', month: 'long', year: 'numeric' }) : '';
+function renderPin() {
+  const pin = state && state.settings.updatePin;
+  $('#updUnpin').classList.toggle('hidden', !pin);
+  $('#pinHint').textContent = pin
+    ? T('Закріплено версію {v}: автооновлення вимкнено, доки ви не повернетесь до останньої.', { v: pin })
+    : T('Якщо нова версія працює гірше, можна встановити будь-яку попередню. Налаштування, історія й Telegram збережуться.');
+}
+async function openVersions() {
+  $('#verModal').classList.remove('hidden');
+  $('#verSub').textContent = T('Завантаження списку…');
+  $('#verList').innerHTML = '';
+  verData = await myland.updateReleases();
+  if (!verData.ok) {
+    $('#verSub').textContent = T('Не вдалося отримати список: {e}', { e: verData.error });
+    return;
+  }
+  $('#verSub').textContent = T('Встановлено {v}', { v: verData.current }) + (verData.pinned ? ' · ' + T('закріплено') : '');
+  renderVersions();
+}
+function renderVersions() {
+  const box = $('#verList');
+  box.innerHTML = '';
+  const list = verData.list || [];
+  if (!list.length) { box.innerHTML = '<div class="modal-empty"></div>'; box.firstChild.textContent = T('Випусків ще немає'); return; }
+  const latest = (list.find(r => !r.prerelease) || list[0]).version;
+  list.forEach(r => {
+    const cur = r.version === verData.current;
+    const el = document.createElement('div');
+    el.className = 'ver' + (cur ? ' cur' : '');
+    el.innerHTML = `<div class="ver-head">
+        <span class="ver-v"></span><span class="ver-date"></span>
+        ${cur ? `<span class="ver-badge now">${T('встановлена')}</span>` : ''}
+        ${r.version === latest ? `<span class="ver-badge last">${T('остання')}</span>` : ''}
+        ${r.prerelease ? `<span class="ver-badge pre">${T('тестова')}</span>` : ''}
+        <span class="sp"></span>
+        <button class="ghost v-notes">${T('Що нового')}</button>
+        ${cur ? '' : `<button class="ghost primary v-inst"></button>`}
+      </div>
+      <div class="ver-notes"></div>
+      <div class="ver-warn"></div>
+      <div class="ver-prog"><i></i></div>
+      <div class="ver-msg"></div>`;
+    el.querySelector('.ver-v').textContent = r.version;
+    el.querySelector('.ver-date').textContent = verDate(r.date);
+    const notes = el.querySelector('.ver-notes');
+    notes.innerHTML = r.notes ? sanitize(mdToHtml(r.notes)) : '';
+    if (!r.notes) notes.textContent = T('Опис цієї версії недоступний.');
+    el.querySelector('.v-notes').addEventListener('click', () => el.classList.toggle('open'));
+    notes.addEventListener('click', e => {
+      const a = e.target.closest('a');
+      if (a) { e.preventDefault(); if (/^https:\/\//.test(a.href)) myland.openUrl(a.href); }
+    });
+    const btn = el.querySelector('.v-inst');
+    if (btn) {
+      const older = verCmpUi(r.version, verData.current) < 0;
+      btn.textContent = older ? T('Повернутися') : T('Встановити');
+      const warn = el.querySelector('.ver-warn');
+      warn.textContent = older
+        ? (r.canPin
+          ? T('Atoll закриється, встановить версію {v} і запуститься знову. Автооновлення буде вимкнено, доки ви не натиснете «Повернутися до останньої». Натисніть ще раз, щоб підтвердити.', { v: r.version })
+          : T('Atoll закриється, встановить версію {v} і запуститься знову. Увага: ця версія ще не вміє закріплюватись — після наступного виходу з Atoll вона сама оновиться до останньої. Натисніть ще раз, щоб підтвердити.', { v: r.version }))
+        : T('Atoll закриється, встановить версію {v} і запуститься знову. Натисніть ще раз, щоб підтвердити.', { v: r.version });
+      btn.addEventListener('click', async () => {
+        if (verBusy) return;
+        if (!el.classList.contains('confirm')) {
+          box.querySelectorAll('.ver.confirm').forEach(x => x.classList.remove('confirm'));
+          el.classList.add('confirm');
+          btn.textContent = T('Так, встановити {v}', { v: r.version });
+          return;
+        }
+        verBusy = r.version;
+        el.classList.remove('confirm');
+        el.classList.add('busy');
+        box.querySelectorAll('.v-inst').forEach(b => { b.disabled = true; });
+        el.querySelector('.ver-msg').textContent = T('Завантаження інсталятора…');
+        const res = await myland.updateInstallVersion(r.version);
+        if (!res.ok) {
+          verBusy = null;
+          el.classList.remove('busy');
+          box.querySelectorAll('.v-inst').forEach(b => { b.disabled = false; });
+          btn.textContent = older ? T('Повернутися') : T('Встановити');
+          const m = el.querySelector('.ver-msg');
+          m.textContent = T('Помилка: {e}', { e: res.error });
+          m.className = 'ver-msg bad';
+        }
+      });
+    }
+    el.dataset.v = r.version;
+    box.appendChild(el);
+  });
+}
+function verCmpUi(a, b) {
+  const pa = String(a).split('.').map(Number), pb = String(b).split('.').map(Number);
+  for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+  return 0;
+}
+myland.on('update:rollback', p => {
+  const el = $(`#verList .ver[data-v="${CSS.escape(p.version)}"]`);
+  if (!el) return;
+  el.querySelector('.ver-prog i').style.width = (p.percent || 0) + '%';
+  el.querySelector('.ver-msg').textContent = p.phase === 'install'
+    ? T('Встановлення… Atoll зараз закриється й запуститься знову')
+    : T('Завантаження інсталятора: {p}%', { p: p.percent || 0 });
+});
+$('#updVersions').addEventListener('click', openVersions);
+$('#verClose').addEventListener('click', () => { if (!verBusy) $('#verModal').classList.add('hidden'); });
+$('#verModal').addEventListener('click', e => { if (e.target.id === 'verModal' && !verBusy) $('#verModal').classList.add('hidden'); });
+$('#verAll').addEventListener('click', async e => { e.preventDefault(); const u = await myland.releasesUrl(); if (u) myland.openUrl(u); });
+$('#updUnpin').addEventListener('click', async () => {
+  const b = $('#updUnpin');
+  b.disabled = true;
+  renderUpdate(await myland.updateUnpin());
+  render(await myland.getSettings());
+  b.disabled = false;
+});
+$('#eqReactive').addEventListener('change', e => myland.setSettings({ eqReactive: e.target.checked }));
+document.querySelectorAll('#eqStyle button').forEach(b =>
+  b.addEventListener('click', async () => render(await myland.setSettings({ eqStyle: b.dataset.v }))));

@@ -132,17 +132,42 @@ html, body {
   100% { background: var(--faint);  color: var(--fg); transform: scale(1); }
 }
 
-/* Еквалайзер */
-.eq { display: flex; align-items: flex-end; gap: 2px; height: 14px; }
-.eq i { display: block; width: 3px; height: 4px; border-radius: 2px; background: var(--accent); }
-.island.is-playing .eq i { animation: eq var(--eq-speed) ease-in-out infinite; }
-.island.is-playing .eq i:nth-child(2) { animation-delay: calc(var(--eq-speed) * -.3); }
-.island.is-playing .eq i:nth-child(3) { animation-delay: calc(var(--eq-speed) * -.6); }
-.island.is-playing .eq i:nth-child(4) { animation-delay: calc(var(--eq-speed) * -.15); }
-@keyframes eq {
-  0%, 100% { height: 4px; }
-  50%      { height: 14px; }
-}
+/* Еквалайзер. Рівень кожного стовпчика — змінна --l (0…1): її задає аналізатор звуку,
+   а без нього — анімація. Стиль вибирається атрибутом data-eq на острівці. */
+@property --l { syntax: '<number>'; inherits: false; initial-value: 0; }
+.eq { display: flex; align-items: flex-end; gap: 2px; height: 14px; width: auto; }
+.eq i { display: none; flex: none; width: 3px; border-radius: 2px; background: var(--accent);
+        --l: 0; height: calc(3px + 11px * var(--l)); }
+.island.is-playing:not(.eq-live) .eq i { animation: eqv var(--eq-speed) ease-in-out infinite; }
+.island.is-playing:not(.eq-live) .eq i:nth-child(2) { animation-delay: calc(var(--eq-speed) * -.3); }
+.island.is-playing:not(.eq-live) .eq i:nth-child(3) { animation-delay: calc(var(--eq-speed) * -.6); }
+.island.is-playing:not(.eq-live) .eq i:nth-child(4) { animation-delay: calc(var(--eq-speed) * -.15); }
+.island.is-playing:not(.eq-live) .eq i:nth-child(5) { animation-delay: calc(var(--eq-speed) * -.45); }
+.island.is-playing:not(.eq-live) .eq i:nth-child(6) { animation-delay: calc(var(--eq-speed) * -.8); }
+.island.is-playing:not(.eq-live) .eq i:nth-child(7) { animation-delay: calc(var(--eq-speed) * -.25); }
+@keyframes eqv { 0%, 100% { --l: 0.05; } 50% { --l: 1; } }
+.island.eq-live .eq i { transition: --l 50ms linear; }
+
+/* Стовпчики (класика) — 4 */
+.island[data-eq="bars"] .eq i:nth-child(-n+4) { display: block; }
+/* Спектр — 7 тонких смуг з переливом кольору */
+.island[data-eq="spectrum"] .eq { gap: 1.5px; }
+.island[data-eq="spectrum"] .eq i { width: 2px; border-radius: 1px;
+  background: linear-gradient(to top, var(--accent), color-mix(in srgb, var(--accent) 45%, #fff)); }
+.island[data-eq="spectrum"] .eq i:nth-child(-n+7) { display: block; }
+/* Хвиля — 5 стовпчиків, симетрично від центру */
+.island[data-eq="wave"] .eq { align-items: center; }
+.island[data-eq="wave"] .eq i { width: 3px; height: calc(3px + 11px * var(--l)); }
+.island[data-eq="wave"] .eq i:nth-child(-n+5) { display: block; }
+/* Крапки — 4 крапки підстрибують */
+.island[data-eq="dots"] .eq { gap: 3px; }
+.island[data-eq="dots"] .eq i { width: 4px; height: 4px; border-radius: 50%; transform: translateY(calc(-10px * var(--l))); }
+.island[data-eq="dots"] .eq i:nth-child(-n+4) { display: block; }
+/* Пульс — коло, що «дихає» з гучністю */
+.island[data-eq="pulse"] .eq { width: 14px; align-items: center; justify-content: center; }
+.island[data-eq="pulse"] .eq i:first-child { display: block; width: 8px; height: 8px; border-radius: 50%;
+  transform: scale(calc(0.6 + 0.85 * var(--l)));
+  box-shadow: 0 0 calc(2px + 8px * var(--l)) color-mix(in srgb, var(--accent) 70%, transparent); }
 
 /* ───────── Сповіщення ───────── */
 .v-toast { width: 340px; height: 54px; }

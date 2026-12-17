@@ -257,6 +257,7 @@ myland.on('state:media', m => {
   const has = media.ok && (media.title || media.artist);
   const playing = !!(has && media.playing);
   island.classList.toggle('is-playing', playing);
+  if (typeof eqViz !== 'undefined') eqViz.sync();
 
   // компактний: під час відтворення — обкладинка + еквалайзер, інакше погода
   const inCallNow = typeof call !== 'undefined' && call && (call.status === 'active' || call.status === 'outgoing');
@@ -1086,7 +1087,8 @@ window.addEventListener('drop', async e => {
 });
 
 // ───────── Гучність ─────────
-const prefs = { volTarget: 'app', capsIndicator: true };
+const prefs = { volTarget: 'app', capsIndicator: true, eqStyle: 'bars' };
+island.dataset.eq = 'bars';
 let volTouchedAt = 0;      // поки користувач крутить повзунок, не перебиваємо його значеннями з мосту
 let volLocal = null;
 let volBeforeMute = 0.5;
@@ -1166,9 +1168,116 @@ myland.on('state:caps', c => {
 });
 myland.on('state:prefs', p => {
   Object.assign(prefs, p || {});
+  island.dataset.eq = prefs.eqStyle || 'bars';
   renderCaps();
   renderVolume();
+  eqViz.sync();
+  refreshCompact();
 });
+
+// ───────── Живий еквалайзер ─────────
+// Бере системний звук (WASAPI loopback через захоплення екрана Chromium, відео одразу вимикається),
+// рахує спектр Web Audio і рухає стовпчики. Звук нікуди не записується й не надсилається.
+const eqViz = (() => {
+  let stream = null, ctx = null, analyser = null, data = null, raf = 0, starting = false;
+  let failed = 0, idleTimer = null, lastFrame = 0;
+  const bars = () => $$('.eq i');
+  const levels = new Array(7).fill(0);
+  const peaks = new Array(7).fill(0.25);
+  const floors = new Array(7).fill(0);
+  // скільки смуг показує кожен стиль
+  const COUNT = { bars: 4, spectrum: 7, wave: 5, dots: 4, pulse: 1 };
+  // межі смуг — рівномірно в логарифмічній шкалі 40 Гц…10 кГц
+  const bandsFor = n => Array.from({ length: n }, (_, i) => [40 * Math.pow(250, i / n), 40 * Math.pow(250, (i + 1) / n)]);
+  let BANDS = bandsFor(4), bandN = 4;
+
+  function wanted() { return prefs.eqReactive !== false && island.classList.contains('is-playing') && failed < 3; }
+
+  async function start() {
+    if (stream || starting) return;
+    starting = true;
+    try {
+      const id = await myland.eqSource();
+      if (!id) throw new Error('no screen source');
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { mandatory: { chromeMediaSource: 'desktop' } },
+        video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: id, maxWidth: 16, maxHeight: 16, maxFrameRate: 1 } }
+      });
+      stream.getVideoTracks().forEach(t => t.stop());           // картинка не потрібна
+      if (!stream.getAudioTracks().length) throw new Error('no audio track');
+      ctx = new AudioContext();
+      analyser = ctx.createAnalyser();
+      analyser.fftSize = 2048;
+      analyser.smoothingTimeConstant = 0.55;
+      analyser.minDecibels = -85;
+      analyser.maxDecibels = -20;
+      ctx.createMediaStreamSource(stream).connect(analyser);   // до динаміків не під'єднуємо — без луни
+      data = new Uint8Array(analyser.frequencyBinCount);
+      island.classList.add('eq-live');
+      failed = 0;
+      loop();
+    } catch (e) {
+      failed++;
+      myland.eqLog('не вдалося отримати звук: ' + (e && e.message || e) + (failed >= 3 ? ' — повертаюсь до анімації' : ''));
+      stop();
+    } finally { starting = false; }
+  }
+
+  function stop() {
+    cancelAnimationFrame(raf); raf = 0;
+    island.classList.remove('eq-live');
+    bars().forEach(b => b.style.removeProperty('--l'));
+    if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+    if (ctx) { ctx.close().catch(() => {}); ctx = null; }
+    analyser = null;
+  }
+
+  function loop(ts) {
+    raf = requestAnimationFrame(loop);
+    if (ts && ts - lastFrame < 33) return;                     // ~30 кадрів/с досить
+    lastFrame = ts || 0;
+    analyser.getByteFrequencyData(data);
+    const hz = ctx.sampleRate / analyser.fftSize;
+    const els = bars();
+    const style = prefs.eqStyle || 'bars';
+    // «Пульс» — одна загальна гучність, тож рахуємо 4 смуги й беремо середнє
+    const n = style === 'pulse' ? 4 : (COUNT[style] || 4);
+    if (n !== bandN) { bandN = n; BANDS = bandsFor(n); levels.fill(0); peaks.fill(0.25); floors.fill(0); }
+    for (let b = 0; b < n; b++) {
+      const [lo, hi] = BANDS[b];
+      const i0 = Math.max(1, Math.floor(lo / hz)), i1 = Math.min(data.length - 1, Math.ceil(hi / hz));
+      let sum = 0, mx = 0;
+      for (let i = i0; i <= i1; i++) { sum += data[i]; if (data[i] > mx) mx = data[i]; }
+      const v = (sum / (i1 - i0 + 1) * 0.6 + mx * 0.4) / 255;
+      // автопідсилення по кожній смузі: стовпчики ходять у межах недавнього діапазону гучності,
+      // тож живі і на тихій, і на гучній музиці, і не «залипають» угорі
+      peaks[b] = Math.max(v, peaks[b] - 0.004, 0.15);
+      floors[b] = v < floors[b] ? v : floors[b] + (v - floors[b]) * 0.02;
+      const target = v < 0.03 ? 0 : Math.max(0, Math.min(1, (v - floors[b] * 0.85) / Math.max(0.08, peaks[b] - floors[b] * 0.85)));
+      levels[b] += (target - levels[b]) * (target > levels[b] ? 0.6 : 0.25);   // швидкий підйом, плавний спад
+    }
+    if (style === 'pulse') {
+      const avg = levels.slice(0, n).reduce((a, x) => a + x, 0) / n;
+      els.forEach((el, i) => el.style.setProperty('--l', i % 7 === 0 ? Math.pow(avg, 1.2).toFixed(3) : '0'));
+    } else {
+      els.forEach((el, i) => el.style.setProperty('--l', Math.pow(levels[(i % 7) % n], 1.3).toFixed(3)));
+    }
+  }
+
+  function sync() {
+    clearTimeout(idleTimer);
+    if (wanted()) { if (!stream) start(); else if (!raf) loop(); }
+    else if (stream) {
+      // пауза: стовпчики опускаємо, захоплення звуку відпускаємо через 10 с
+      cancelAnimationFrame(raf); raf = 0;
+      island.classList.remove('eq-live');
+      bars().forEach(b => b.style.removeProperty('--l'));
+      idleTimer = setTimeout(stop, prefs.eqReactive === false ? 0 : 10000);
+    }
+  }
+  return { sync, stop };
+})();
+
 
 // ───────── Оновлення ─────────
 myland.on('update:notify', n => {

@@ -45,6 +45,9 @@ const DEFAULTS = {
   coverOnline: true,        // шукати обкладинку в інтернеті, якщо плеєр її не передає
   volTarget: 'app',         // регулятор гучності: app — програма, що грає; master — уся система
   capsIndicator: true,      // показувати Caps Lock
+  eqReactive: true,         // еквалайзер реагує на справжній звук
+  eqStyle: 'bars',          // bars | spectrum | wave | dots | pulse
+  updatePin: null,          // закріплена версія після відкату: автооновлення не ставить новішу
   uiLang: 'uk',             // uk | ru | en
   tuning: {                 // тонкі налаштування
     hoverDelay: 80,         // мс до розгортання при наведенні
@@ -429,7 +432,7 @@ function settingsPayload() {
 function updateSettings(patch) {
   const allowed = ['displayId', 'alwaysOnTop', 'offsetY', 'autoStart', 'city',
     'theme', 'accent', 'opacity', 'musicStyle', 'notifications', 'uiLang', 'tuning', 'coverOnline',
-    'volTarget', 'capsIndicator', 'calendar', 'downloads'];
+    'volTarget', 'capsIndicator', 'calendar', 'downloads', 'eqReactive', 'eqStyle'];
   const clean = {};
   const prevCal = settings.calendar;
   for (const k of allowed) if (patch && k in patch) clean[k] = patch[k];
@@ -456,6 +459,8 @@ function updateSettings(patch) {
   if ('coverOnline' in clean) clean.coverOnline = !!clean.coverOnline;
   if ('volTarget' in clean) clean.volTarget = clean.volTarget === 'master' ? 'master' : 'app';
   if ('capsIndicator' in clean) clean.capsIndicator = !!clean.capsIndicator;
+  if ('eqReactive' in clean) clean.eqReactive = !!clean.eqReactive;
+  if ('eqStyle' in clean && !['bars', 'spectrum', 'wave', 'dots', 'pulse'].includes(clean.eqStyle)) clean.eqStyle = 'bars';
   if ('tuning' in clean) {
     const tn = { ...settings.tuning, ...(clean.tuning || {}) };
     const lim = (v, a, b, d) => Math.max(a, Math.min(b, Math.round(Number(v)) || d));
@@ -495,7 +500,7 @@ function updateSettings(patch) {
   if ('autoStart' in clean) applyAutoStart();
   if ('city' in clean) scheduleWeather(0);
   if (['theme', 'accent', 'opacity', 'musicStyle'].some(k => k in clean)) sendTheme();
-  if ('volTarget' in clean || 'capsIndicator' in clean) sendPrefs();
+  if ('volTarget' in clean || 'capsIndicator' in clean || 'eqReactive' in clean || 'eqStyle' in clean) sendPrefs();
   if ('notifications' in clean) broadcastNotifs();
   if ('calendar' in clean) {
     const urls = f => (f || []).map(x => x.id + x.url + x.enabled).join('|');
@@ -677,7 +682,7 @@ function send(channel, data) {
 
 // дрібні параметри острівця, що не стосуються теми
 function sendPrefs() {
-  send('state:prefs', { volTarget: settings.volTarget, capsIndicator: settings.capsIndicator !== false });
+  send('state:prefs', { volTarget: settings.volTarget, capsIndicator: settings.capsIndicator !== false, eqReactive: settings.eqReactive !== false, eqStyle: settings.eqStyle || 'bars' });
   if (capsOn !== null) send('state:caps', { on: capsOn, changed: false });
 }
 
@@ -1592,6 +1597,41 @@ function checkJustUpdated() {
   }
 }
 ipcMain.on('update:install', () => updater.install());
+
+// ───────── Відкат на попередню версію ─────────
+ipcMain.handle('update:releases', async () => {
+  try { return { ok: true, current: app.getVersion(), pinned: settings.updatePin || null, list: await updater.listReleases() }; }
+  catch (e) { return { ok: false, error: e.message, current: app.getVersion() }; }
+});
+let rollbackBusy = false;
+ipcMain.handle('update:install-version', async (_e, version) => {
+  if (rollbackBusy) return { ok: false, error: t('Встановлення вже триває') };
+  rollbackBusy = true;
+  const toSettings = p => { if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send('update:rollback', p); };
+  try {
+    log('відкат: встановлення версії', version, 'замість', app.getVersion());
+    await updater.installVersion(String(version), p => toSettings({ version, ...p }));
+    return { ok: true };
+  } catch (e) {
+    log('відкат: помилка', e.message);
+    rollbackBusy = false;
+    return { ok: false, error: e.message };
+  }
+});
+ipcMain.handle('update:unpin', async () => {
+  log('відкат: закріплення знято, повертаємось до автооновлень');
+  return updater.unpinAndUpdate();
+});
+
+// ───────── Еквалайзер: джерело системного звуку ─────────
+ipcMain.handle('eq:source', async () => {
+  try {
+    const { desktopCapturer } = require('electron');
+    const src = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+    return src[0] ? src[0].id : null;
+  } catch (e) { log('еквалайзер: немає джерела', e.message); return null; }
+});
+ipcMain.on('eq:log', (_e, m) => log('еквалайзер:', String(m).slice(0, 300)));
 ipcMain.on('app:open-data', () => require('electron').shell.openPath(app.getPath('userData')));
 ipcMain.on('app:open-log', () => require('electron').shell.openPath(logFile()));
 ipcMain.on('app:open-url', (_e, url) => {
@@ -2039,6 +2079,8 @@ app.whenReady().then(() => {
   initTelegramApi();
   updater.init({
     log,
+    getPinned: () => settings.updatePin || null,
+    setPinned: v => { settings.updatePin = v || null; saveSettings(); },
     onNotify: n => {
       log('оновлення:', n.kind, n.version);
       send('update:notify', n);
