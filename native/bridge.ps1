@@ -503,6 +503,20 @@ public static class AtollSys {
 
     // ── буфер обміну: чи з'явилось нове зображення ──
     public static bool ClipHasImage() { return IsClipboardFormatAvailable(8) || IsClipboardFormatAvailable(17) || IsClipboardFormatAvailable(2); }
+    public static bool ClipHasText() { return IsClipboardFormatAvailable(13) || IsClipboardFormatAvailable(1); }   // CF_UNICODETEXT, CF_TEXT
+
+    // ── приватний вміст: менеджери паролів (KeePass, 1Password…) позначають його цими форматами,
+    //    щоб програми історії буфера його не зберігали ──
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterClipboardFormat(string name);
+    static uint[] privFormats;
+    public static bool ClipPrivate() {
+        if (privFormats == null) privFormats = new uint[] {
+            RegisterClipboardFormat("ExcludeClipboardContentFromMonitorProcessing"),
+            RegisterClipboardFormat("CanIncludeInClipboardHistory"),
+            RegisterClipboardFormat("Clipboard Viewer Ignore") };
+        foreach (var f in privFormats) if (f != 0 && IsClipboardFormatAvailable(f)) return true;
+        return false;
+    }
 
     // ── хто зараз використовує мікрофон / камеру (журнал доступу Windows) ──
     static Dictionary<string, string> nameCache = new Dictionary<string, string>();
@@ -651,6 +665,8 @@ function Get-Tick($json) {
         ok = $true
         clipSeq = [AtollSys]::GetClipboardSequenceNumber()
         clipImg = [AtollSys]::ClipHasImage()
+        clipText = [AtollSys]::ClipHasText()
+        clipPriv = [AtollSys]::ClipPrivate()
         vol = [math]::Round([AtollAudio]::GetMaster(), 3)
         muted = [AtollAudio]::GetMasterMute()
         br = if ($o.br) { [AtollSys]::Brightness() } else { -1 }

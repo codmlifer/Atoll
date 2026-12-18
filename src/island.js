@@ -15,7 +15,7 @@ let leaveTimer = null;
 
 let tab = 'home';             // вкладка розгорнутого вигляду: home | notifs | apps | cal
 // тости, які не розгортаються при наведенні й не перебиваються іншими (мають свої кнопки)
-const STICKY = ['update', 'event', 'dldone', 'shot'];
+const STICKY = ['update', 'event', 'dldone', 'shot', 'alarm'];
 let compactW = 250;
 
 // ширина згорнутого острівця росте, коли з'являються лічильники й події
@@ -28,12 +28,12 @@ function measureCompact() {
 function currentSize(mode) {
   if (mode === 'call') return { w: 440, h: 84 };
   if (mode === 'expanded') {
-    if (['notifs', 'cal', 'lyrics', 'widgets'].includes(tab)) return { w: 500, h: 400 };
+    if (['notifs', 'cal', 'lyrics', 'widgets', 'clip'].includes(tab)) return { w: 500, h: 400 };
     if (tab === 'apps') return { w: 500, h: appsHeight() };
     return { w: 500, h: 190 };
   }
   if (mode === 'toast') {
-    if (toast === 'update' || toast === 'event' || toast === 'dldone' || toast === 'shot') return { w: 470, h: 80 };
+    if (toast === 'update' || toast === 'event' || toast === 'dldone' || toast === 'shot' || toast === 'alarm') return { w: 470, h: 80 };
     if (toast === 'notif' || toast === 'dl' || toast === 'bt') return { w: 410, h: 80 };
     return { w: 340, h: 54 };
   }
@@ -52,6 +52,7 @@ function setMode() {
   island.classList.toggle('tab-apps', tab === 'apps');
   island.classList.toggle('tab-lyrics', tab === 'lyrics');
   island.classList.toggle('tab-widgets', tab === 'widgets');
+  island.classList.toggle('tab-clip', tab === 'clip');
   if (tab === 'apps') island.style.setProperty('--apps-h', appsHeight() + 'px');
   island.dataset.toast = toast || '';
   myland.setRect(currentSize(mode));   // головний процес перевіряє курсор у межах цього прямокутника
@@ -92,8 +93,10 @@ function setTab(which) {
   if (which === 'cal') renderCal();
   if (which === 'lyrics') { lyrIdx = -2; renderLyrics(); updateLyricLine(true); }
   if (which === 'widgets') renderWidgets();
+  if (which === 'clip') renderClip();
   if (which === 'notifs') {
     renderNotifList();
+    renderDlSection();
     setTimeout(() => { if (tab === 'notifs' && hovered) myland.notifReadAll(); }, 1200);
   }
   setMode();
@@ -329,6 +332,9 @@ function wmo(code, isDay) {
 const deg = v => (v === undefined || v === null || isNaN(v)) ? '--°' : `${Math.round(v)}°`;
 
 myland.on('state:weather', w => {
+  // погоду вимкнено в налаштуваннях
+  island.classList.toggle('no-weather', !!(w && w.off));
+  if (w && w.off) { refreshCompact(); return; }
   if (!w || !w.ok) {
     $('.c-wicon').textContent = '🌡️';
     $('.c-temp').textContent = '--°';
@@ -1795,17 +1801,60 @@ function fmtSize(b) {
   while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
   return (i ? b.toLocaleString(I18N.locale(), { maximumFractionDigits: b < 10 ? 1 : 0 }) : b) + ' ' + u[i];
 }
+// відсоток (якщо браузер повідомив розмір), розмір, швидкість, час до завершення
+const dlPct = d => d.total > 0 ? Math.min(100, Math.floor(d.size / d.total * 100)) : null;
+function dlEta(d) {
+  if (!(d.total > 0) || !(d.speed > 1024)) return '';
+  const s = Math.max(0, Math.round((d.total - d.size) / d.speed));
+  if (s < 60) return t('{n} с', { n: s });
+  const m = Math.floor(s / 60);
+  return m < 60 ? t('{n} хв', { n: m }) : t('{h} год {m} хв', { h: Math.floor(m / 60), m: m % 60 });
+}
 function dlLine(d) {
-  const parts = [fmtSize(d.size)];
+  const parts = [d.total > 0 ? `${fmtSize(d.size)} / ${fmtSize(d.total)}` : fmtSize(d.size)];
   if (d.speed > 1024) parts.push(fmtSize(d.speed) + t('/с'));
+  const eta = dlEta(d);
+  if (eta) parts.push(t('ще {t}', { t: eta }));
   return parts.join(' · ');
+}
+// прогрес-смужка: визначена, коли відомий розмір, інакше «біжуча»
+function setDlBar(bar, d) {
+  const p = d ? dlPct(d) : null;
+  bar.classList.toggle('det', p != null);
+  bar.querySelector('i').style.width = p != null ? p + '%' : '';
+}
+// секція «Завантажується» вгорі історії сповіщень
+function renderDlSection() {
+  const box = $('#nDl');
+  box.classList.toggle('hidden', !downloads.length);
+  box.innerHTML = '';
+  if (!downloads.length) return;
+  const h = document.createElement('div');
+  h.className = 'n-day';
+  h.textContent = t('Завантажується');
+  box.appendChild(h);
+  for (const d of downloads) {
+    const el = document.createElement('div');
+    el.className = 'n-item dl-item';
+    const p = dlPct(d);
+    el.innerHTML = `<div class="ni-icon dl-ic"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12M7 11l5 5 5-5M5 20h14"/></svg></div>
+      <div class="ni-body"><div class="ni-head"><span class="ni-title"></span><span class="dl-pct"></span></div>
+      <div class="td-bar dl-bar"><i></i></div><div class="ni-text dl-sub"></div></div>`;
+    el.querySelector('.ni-title').textContent = d.name || t('Завантаження…');
+    el.querySelector('.dl-pct').textContent = p != null ? p + '%' : '';
+    el.querySelector('.dl-sub').textContent = dlLine(d) + (d.browser ? ' · ' + d.browser : '');
+    setDlBar(el.querySelector('.dl-bar'), d);
+    box.appendChild(el);
+  }
 }
 function renderDlToast() {
   if (toast !== 'dl') return;
   const d = downloads[0];
   if (!d) return;
-  $('.td-title').textContent = d.name || t('Завантаження…');
-  $('.td-sub').textContent = (downloads.length > 1 ? t('Ще {n} · ', { n: downloads.length - 1 }) : '') + t('Завантажується') + ' · ' + dlLine(d);
+  const p = dlPct(d);
+  $('.td-title').textContent = (p != null ? p + '% · ' : '') + (d.name || t('Завантаження…'));
+  $('.td-sub').textContent = (downloads.length > 1 ? t('Ще {n} · ', { n: downloads.length - 1 }) : '') + dlLine(d);
+  setDlBar($('#tDl .td-bar'), d);
 }
 myland.on('dl:state', list => {
   downloads = Array.isArray(list) ? list : [];
@@ -1813,7 +1862,10 @@ myland.on('dl:state', list => {
   chip.classList.toggle('hidden', !downloads.length);
   if (downloads.length) {
     const total = downloads.reduce((a, d) => a + (d.size || 0), 0);
-    $('.c-dl-t').textContent = (downloads.length > 1 ? downloads.length + ' · ' : '') + fmtSize(total);
+    const p0 = downloads.length === 1 ? dlPct(downloads[0]) : null;
+    $('.c-dl-t').textContent = p0 != null ? p0 + '%' : (downloads.length > 1 ? downloads.length + ' · ' : '') + fmtSize(total);
+    chip.style.setProperty('--p', p0 != null ? p0 + '%' : '0%');
+    chip.classList.toggle('det', p0 != null);
     chip.title = downloads.map(d => `${d.name || t('Завантаження…')} — ${dlLine(d)}`).join('\n');
   }
   // нове завантаження — коротко показуємо
@@ -1827,6 +1879,7 @@ myland.on('dl:state', list => {
     showToast('dl', 3500);
   }
   renderDlToast();
+  if (tab === 'notifs') renderDlSection();
   refreshCompact();
 });
 myland.on('dl:done', d => {
@@ -1848,6 +1901,134 @@ $('#tdClose').addEventListener('click', e => { e.stopPropagation(); closeSticky(
 
 myland.on('state:platform', p => {
   if (p.platform !== 'win32') $$('.lang-badge').forEach(b => b.classList.add('hidden'));
+});
+
+// ───────── Повітряна тривога ─────────
+let alarm = { enabled: false, active: false, places: [] };
+function alarmDur(ms) {
+  const m = Math.max(0, Math.floor(ms / 60000));
+  if (m < 1) return t('щойно');
+  if (m < 60) return t('{n} хв', { n: m });
+  return t('{h} год {m} хв', { h: Math.floor(m / 60), m: m % 60 });
+}
+function renderAlarm() {
+  const on = !!(alarm.enabled && alarm.active);
+  island.classList.toggle('alarm', on && alarm.glow !== false);
+  island.classList.toggle('alarm-partial', on && !!alarm.partial);
+  const chip = $('.c-alarm'), line = $('#eAlarm');
+  chip.classList.toggle('hidden', !on);
+  chip.classList.toggle('partial', on && !!alarm.partial);
+  line.classList.toggle('hidden', !on);
+  if (on) {
+    const d = alarmDur(Date.now() - (alarm.startedAt || Date.now()));
+    const what = alarm.partial ? t('Тривога частково') : t('Тривога');
+    const title = `${what}: ${alarm.regionName}` +
+      (alarm.partial && alarm.places.length ? ` — ${alarm.places.join(', ')}` : '') +
+      (alarm.stale ? ' · ' + t('немає зв\'язку з сервісом') : '');
+    $('.c-alarm-t').textContent = d;
+    chip.title = title;
+    line.querySelector('span').textContent = `${what} · ${d}`;
+    line.title = title;
+  }
+  refreshCompact();
+}
+setInterval(() => { if (alarm.active) renderAlarm(); }, 20000);
+myland.on('alert:state', p => { alarm = { places: [], ...(p || {}) }; renderAlarm(); });
+
+// короткий сигнал: тривога — два тони, що чергуються; відбій — висхідний акорд
+let audioCtx = null;
+function alarmSound(start) {
+  try {
+    audioCtx = audioCtx || new AudioContext();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const now = audioCtx.currentTime + 0.05;
+    const notes = start ? [880, 660, 880, 660, 880, 660] : [523, 659, 784];
+    const len = start ? 0.3 : 0.24;
+    notes.forEach((f, i) => {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = 'sine'; o.frequency.value = f;
+      const t0 = now + i * len;
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.exponentialRampToValueAtTime(0.2, t0 + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + len - 0.02);
+      o.connect(g).connect(audioCtx.destination);
+      o.start(t0); o.stop(t0 + len);
+    });
+  } catch {}
+}
+
+myland.on('alert:event', ev => {
+  const start = ev.type === 'start';
+  $('#tAlarm').classList.toggle('end', !start);
+  $('.ta-title').textContent = start
+    ? (ev.partial ? t('Тривога частково: {r}', { r: ev.regionName }) : t('Повітряна тривога: {r}', { r: ev.regionName }))
+    : t('Відбій тривоги: {r}', { r: ev.regionName });
+  $('.ta-sub').textContent = start
+    ? (ev.partial && ev.places && ev.places.length ? ev.places.join(', ') : t('Пройдіть в укриття'))
+    : t('Тривала {d}', { d: alarmDur(ev.durationMs || 0) });
+  if (ev.sound) alarmSound(start);
+  if (hovered || (typeof call !== 'undefined' && call)) return;
+  showToast('alarm', start ? 15000 : 8000);
+});
+$('#taClose').addEventListener('click', e => { e.stopPropagation(); closeSticky(); });
+
+// ───────── Історія буфера обміну ─────────
+let clip = { enabled: false, items: [] };
+const ICON_PIN = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7"/></svg>';
+const ICON_CLIP_EMPTY = '<svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="5" y="4.5" width="14" height="16.5" rx="2.5"/><rect x="9" y="2.5" width="6" height="4" rx="1.2"/></svg>';
+function renderClip() {
+  const box = $('#clipList');
+  box.innerHTML = '';
+  if (!clip.items.length) {
+    box.innerHTML = `<div class="n-empty">${ICON_CLIP_EMPTY}<div></div></div>`;
+    box.querySelector('.n-empty div').textContent = t('Скопійований текст з\'явиться тут');
+    return;
+  }
+  for (const it of clip.items) {
+    const el = document.createElement('div');
+    el.className = 'n-item clip-item' + (it.pinned ? ' pinned' : '');
+    el.innerHTML = `<div class="ni-text"><div class="ni-head"><span class="ni-app"></span><span class="ni-time"></span></div><div class="clip-text"></div></div>
+      <div class="ni-actions"><button class="cp-pin">${ICON_PIN}</button><button class="cp-del">${ICON_X}</button></div>`;
+    const head = el.querySelector('.ni-app');
+    head.textContent = [it.pinned ? t('Закріплено') : '', it.len > 300 ? t('{n} символів', { n: it.len.toLocaleString(I18N.locale()) }) : ''].filter(Boolean).join(' · ');
+    el.querySelector('.ni-time').textContent = relTime(it.at);
+    el.querySelector('.clip-text').textContent = it.text + (it.len > it.text.length ? '…' : '');
+    el.title = t('Натисніть, щоб скопіювати');
+    const pin = el.querySelector('.cp-pin');
+    pin.title = it.pinned ? t('Відкріпити') : t('Закріпити');
+    pin.addEventListener('click', e => { e.stopPropagation(); myland.clipPin(it.id); });
+    const del = el.querySelector('.cp-del');
+    del.title = t('Видалити');
+    del.addEventListener('click', e => { e.stopPropagation(); myland.clipDelete(it.id); });
+    el.addEventListener('click', e => {
+      e.stopPropagation();
+      myland.clipCopy(it.id);
+      el.classList.add('copied');
+      head.textContent = t('Скопійовано');
+    });
+    box.appendChild(el);
+  }
+}
+myland.on('clip:state', p => {
+  clip = { enabled: false, items: [], ...(p || {}) };
+  $('#clipBtn').classList.toggle('hidden', !clip.enabled);
+  $('.e-side').classList.toggle('has-clip', !!clip.enabled);
+  if (tab === 'clip') { if (!clip.enabled) setTab('home'); else renderClip(); }
+});
+$('#clipBtn').addEventListener('click', e => { e.stopPropagation(); setTab('clip'); });
+$('#clipBack').addEventListener('click', e => { e.stopPropagation(); setTab('home'); });
+$('#clipClear').addEventListener('click', e => {
+  e.stopPropagation();
+  const b = e.currentTarget;
+  if (b.dataset.confirm !== '1') {            // друге натискання — підтвердження
+    b.dataset.confirm = '1';
+    b.textContent = t('Точно очистити?');
+    setTimeout(() => { b.dataset.confirm = ''; b.textContent = t('Очистити'); }, 2500);
+    return;
+  }
+  b.dataset.confirm = '';
+  b.textContent = t('Очистити');
+  myland.clipClear();
 });
 
 setMode();

@@ -19,6 +19,7 @@
     <!-- ═════ Компактний вигляд ═════ -->
     <div class="view v-compact">
       <div class="c-left">
+        <span class="c-alarm hidden" title="Повітряна тривога"><i></i><span class="c-alarm-t"></span></span>
         <div class="c-call hidden">
           <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2c.3-.3.7-.4 1-.2 1.1.4 2.3.6 3.6.6.6 0 1 .4 1 1V20c0 .6-.4 1-1 1A17 17 0 0 1 3 4c0-.6.4-1 1-1h3.5c.6 0 1 .4 1 1 0 1.3.2 2.5.6 3.6.1.3 0 .7-.2 1z"/></svg>
           <span class="c-call-t">00:00</span>
@@ -118,6 +119,16 @@
         <button class="tu-btn primary hidden" id="tdOpen">Відкрити</button>
         <button class="tu-btn hidden" id="tdShow" title="Показати в папці">Папка</button>
         <button class="tu-x" id="tdClose" title="Закрити">✕</button>
+      </div>
+      <div class="t-alarm" id="tAlarm">
+        <div class="ta-icon">
+          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18v-5a5 5 0 0 1 10 0v5" fill="currentColor" fill-opacity=".25"/><path d="M5 18h14v3H5zM12 3v2M4.2 6.2l1.4 1.4M19.8 6.2l-1.4 1.4"/></svg>
+        </div>
+        <div class="ta-text">
+          <div class="ta-title"></div>
+          <div class="ta-sub"></div>
+        </div>
+        <button class="tu-x" id="taClose" title="Закрити">✕</button>
       </div>
       <div class="t-notif" id="tNotif">
         <div class="tn-icon"><img alt=""><span class="tn-letter"></span></div>
@@ -226,6 +237,7 @@
           <div class="e-time">--:--<span class="e-sec">:--</span></div>
           <div class="e-date"></div>
           <div class="e-next hidden" id="eNext" title="Календар"><i class="e-next-dot"></i><span></span></div>
+          <div class="e-alarm hidden" id="eAlarm"><i></i><span></span></div>
         </div>
         <div class="e-side">
           <span class="lang-badge e-lang" title="Поточна розкладка">--</span>
@@ -239,6 +251,9 @@
           <button class="btn gear bell-btn" id="bellBtn" title="Сповіщення">
             <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/></svg>
             <span class="bell-n hidden">0</span>
+          </button>
+          <button class="btn gear hidden" id="clipBtn" title="Буфер обміну">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><rect x="5" y="4.5" width="14" height="16.5" rx="2.5"/><rect x="9" y="2.5" width="6" height="4" rx="1.2" fill="currentColor"/><path d="M9 11h6M9 15h4" stroke-linecap="round"/></svg>
           </button>
           <button class="btn gear" id="wdgBtn" title="Віджети: курси, Bluetooth, мікрофон і камера">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="3.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="3.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/></svg>
@@ -287,6 +302,18 @@
         <div class="n-title">Віджети</div>
       </div>
       <div class="n-list wdg-list" id="wdgList"></div>
+     </div>
+
+     <!-- Історія буфера обміну -->
+     <div class="pane pane-clip">
+      <div class="n-head">
+        <button class="btn n-back" id="clipBack" title="Назад">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
+        </button>
+        <div class="n-title">Буфер обміну</div>
+        <button class="n-clear" id="clipClear">Очистити</button>
+      </div>
+      <div class="n-list clip-list" id="clipList"></div>
      </div>
 
      <!-- Календар і нагадування -->
@@ -340,6 +367,7 @@
           <button id="nTgHide">Сховати</button>
         </div>
       </div>
+      <div class="n-dl hidden" id="nDl"></div>
       <div class="n-list" id="nList"></div>
      </div>
     </div>

@@ -30,6 +30,8 @@
 | 📅 **Calendar** | Events from Google, Outlook or iCloud, reminders with a “Join” button (Meet, Zoom, Teams), your own reminders |
 | 🎤 **Lyrics** | Time-synced lyrics from LRCLIB: a line in the collapsed island and the full text |
 | 🧩 **Widgets** | Screenshots, microphone and camera, Bluetooth with battery, volume/brightness indicator, NBU exchange rates |
+| 🚨 **Air raid alerts** | Red island glow, start and all-clear notifications, alert duration for the chosen region (data from alerts.in.ua) |
+| 📋 **Clipboard** | History of copied text, pinning, copy again with one click (off by default) |
 | ⬇️ **Downloads** | Browser download progress, plus “Open” / “Folder” buttons when done |
 | ✈️ **Telegram direct** | Instant messages with avatars, replies, read receipts, incoming calls |
 | 🚀 **Favorite apps** | App tiles in the island, launch with one click; add from the Start menu or by drag-and-drop |
@@ -55,14 +57,34 @@
 ### Windows notifications
 Turn on *Settings → Privacy & security → Notifications → access for desktop apps*. To stop Windows showing its own banners, enable **Do not disturb** (Win+N) — the island will still show everything.
 
+### Air raid alerts
+Settings → **Alert**: get a free personal token at [alerts.in.ua/api-request](https://alerts.in.ua/api-request) (it arrives by email), paste it and choose your region. Atoll is not a replacement for official warnings: data may be delayed.
+
 ### Telegram
 Settings → **Telegram** has a step-by-step guide: create an API ID and API hash at [my.telegram.org](https://my.telegram.org), paste them and sign in with your phone number. The island appears in Telegram → Devices as **Atoll**; you can end the session at any time.
 
 ## Privacy
 
-- Settings, notification history and the icon cache live in `%APPDATA%\MyLand`.
-- The Telegram session and API keys are stored **encrypted** (Windows DPAPI) on this computer only.
-- Network requests: [Open-Meteo](https://open-meteo.com) (weather), iTunes Search (cover art when the player doesn't provide it — can be turned off), GitHub (updates), Telegram servers (if connected).
+**What stays on your computer.** Everything lives in `%APPDATA%\MyLand`: settings, notification history, and caches of icons, calendars, lyrics and exchange rates. The Telegram session, API keys, the alerts token and the clipboard history (if you turned it on) are stored **encrypted** (Windows DPAPI) and tied to your Windows account.
+
+**Where Atoll connects.** Nowhere else:
+
+| Service | What it receives | When | How to turn off |
+|---|---|---|---|
+| [Open-Meteo](https://open-meteo.com) | coordinates of the chosen city; the text you type into city search | every 15 min (configurable) | Weather → “Show weather” |
+| iTunes Search (Apple) | track title and artist | when the player doesn't provide cover art | Appearance → “Look up cover art online” |
+| [LRCLIB](https://lrclib.net) | track title, artist, album and duration | when the track changes | Widgets → “Find song lyrics” |
+| [NBU](https://bank.gov.ua) | only a request for official rates | hourly | Widgets → “Exchange rates” |
+| [alerts.in.ua](https://alerts.in.ua) | your token; the region is not sent — Atoll filters it itself | every 20 s | off by default; Alert → “Watch for alerts” |
+| your calendars (Google, Outlook, iCloud) | a request to your iCal link | every 15 min | Calendar → remove the subscription |
+| GitHub | a request for the list of versions | at startup | — |
+| Telegram servers | like any Telegram client | if you connected Telegram directly | Telegram → “Sign out of Telegram” |
+
+**What Atoll reads locally and never sends anywhere:**
+- Windows notifications, to show them in the island;
+- the Windows microphone and camera access log (app names only);
+- the download history of Chromium-based browsers (the `History` file, downloads table only), to show percentage and time left;
+- the clipboard: images for the screenshot widget, text only if clipboard history is on (off by default). Content that password managers mark as private is never saved.
 
 ## For developers
 
@@ -76,6 +98,11 @@ npm run dist:nowine  # the same on Linux/macOS without Wine
 | File | Purpose |
 |---|---|
 | `main.js` | main process: windows, tray, settings, notifications, updates |
+| `services/calendar-service.js` | iCal subscriptions, reminders, event alerts |
+| `services/widgets.js` | lyrics, screenshots, mic/camera, Bluetooth, volume OSD, NBU exchange rates |
+| `services/native-bridge.js` | PowerShell process that talks to Windows |
+| `services/air-alert.js` | air raid alerts (alerts.in.ua) |
+| `services/clipboard-history.js` | clipboard history |
 | `tg.js` | direct Telegram connection (GramJS) |
 | `updater.js` | updates from GitHub Releases |
 | `calendar.js` | iCal parsing and recurring events |

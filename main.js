@@ -9,8 +9,13 @@ const I18N = require('./src/i18n.js');
 const t = I18N.t;
 const tgApi = require('./tg.js');
 const updater = require('./updater.js');
-const Cal = require('./calendar.js');
+const { NativeBridge, nativeScriptPath } = require('./services/native-bridge.js');
+const CalendarService = require('./services/calendar-service.js');
+const Widgets = require('./services/widgets.js');
+const AirAlert = require('./services/air-alert.js');
+const ClipHistory = require('./services/clipboard-history.js');
 const Downloads = require('./downloads.js');
+const BrowserTotals = require('./browser-totals.js');
 
 // Дані користувача лишаються в старій папці MyLand (налаштування, історія, сесія Telegram)
 app.setPath('userData', path.join(app.getPath('appData'), 'MyLand'));
@@ -54,6 +59,9 @@ const DEFAULTS = {
   bluetooth: { enabled: true, toast: true, lowAt: 15 },     // підключення пристроїв і низький заряд
   osd: { volume: true, brightness: true, hideNative: false }, // своє табло гучності/яскравості
   fx: { enabled: true, base: 'UAH', list: ['USD', 'EUR', 'PLN'], compact: 'USD' }, // курси НБУ
+  alert: { enabled: false, region: '', partial: true, sound: true, glow: true }, // повітряна тривога (alerts.in.ua)
+  clipboard: { enabled: false, persist: false },          // історія буфера обміну
+  weatherEnabled: true,     // false — погоду не запитуємо (координати міста не йдуть в Open-Meteo)
   uiLang: 'uk',             // uk | ru | en
   tuning: {                 // тонкі налаштування
     hoverDelay: 80,         // мс до розгортання при наведенні
@@ -107,7 +115,9 @@ function loadSettings() {
       privacy: { ...DEFAULTS.privacy, ...(saved.privacy || {}) },
       bluetooth: { ...DEFAULTS.bluetooth, ...(saved.bluetooth || {}) },
       osd: { ...DEFAULTS.osd, ...(saved.osd || {}) },
-      fx: { ...DEFAULTS.fx, ...(saved.fx || {}) }
+      fx: { ...DEFAULTS.fx, ...(saved.fx || {}) },
+      alert: { ...DEFAULTS.alert, ...(saved.alert || {}) },
+      clipboard: { ...DEFAULTS.clipboard, ...(saved.clipboard || {}) }
     };
   } catch {
     settings = { ...DEFAULTS };
@@ -289,7 +299,9 @@ function createIsland() {
       backgroundThrottling: false
     }
   });
-  islandWin.setIgnoreMouseEvents(true, { forward: true });
+  // Без { forward: true }: наведення визначає pollCursor, а пересилання руху миші в «прозоре» вікно
+  // ховало поломку — після сну рух доходив, а кліки ні, і самоперевірка вважала, що все гаразд.
+  islandWin.setIgnoreMouseEvents(true);
   islandWin.loadFile(path.join(__dirname, 'src', 'island.html'), { query: { lang: settings.uiLang } });
   islandWin.webContents.on('did-finish-load', () => {
     if (islandWin && !islandWin.isDestroyed()) islandWin.webContents.setZoomFactor(zoom());
@@ -420,7 +432,7 @@ function buildTrayMenu() {
     up.status === 'downloaded'
       ? { label: t('Встановити оновлення {v} і перезапустити', { v: up.version }), click: () => updater.install() }
       : { label: t('Перевірити оновлення'), enabled: !['dev', 'not-configured', 'unavailable'].includes(up.status), click: () => updater.check() },
-    { label: t('Перезапустити острівець'), click: () => { recreateIsland('tray'); native.restart(); notifBridge.restart(); sysBridge.restart(); } },
+    { label: t('Перезапустити острівець'), click: () => { recreateIsland('tray'); native.restart(); notifBridge.restart(); widgets.restartBridge(); } },
     { label: t('Відкрити лог'), click: () => require('electron').shell.openPath(logFile()) },
     { type: 'separator' },
     { label: t('Перезапустити'), click: () => { app.relaunch(); app.exit(0); } },
@@ -445,9 +457,10 @@ function updateSettings(patch) {
   const allowed = ['displayId', 'alwaysOnTop', 'offsetY', 'autoStart', 'city',
     'theme', 'accent', 'opacity', 'musicStyle', 'notifications', 'uiLang', 'tuning', 'coverOnline',
     'volTarget', 'capsIndicator', 'calendar', 'downloads', 'eqReactive', 'eqStyle',
-    'lyrics', 'shots', 'privacy', 'bluetooth', 'osd', 'fx'];
+    'lyrics', 'shots', 'privacy', 'bluetooth', 'osd', 'fx', 'alert', 'clipboard', 'weatherEnabled'];
   const clean = {};
   const prevCal = settings.calendar;
+  const prevAlert = settings.alert;
   for (const k of allowed) if (patch && k in patch) clean[k] = patch[k];
   if ('offsetY' in clean) clean.offsetY = Math.max(0, Math.min(80, Number(clean.offsetY) || 0));
   if ('theme' in clean && !THEMES.some(t => t.id === clean.theme)) delete clean.theme;
@@ -486,8 +499,11 @@ function updateSettings(patch) {
     tn.weatherMin = lim(tn.weatherMin, 5, 60, 15);
     clean.tuning = tn;
   }
-  if ('calendar' in clean) clean.calendar = cleanCalendar(clean.calendar);
-  cleanWidgets(clean);
+  if ('calendar' in clean) clean.calendar = calService.clean(clean.calendar);
+  widgets.clean(clean);
+  airAlert.clean(clean);
+  clipHistory.clean(clean);
+  if ('weatherEnabled' in clean) clean.weatherEnabled = !!clean.weatherEnabled;
   if ('downloads' in clean) {
     const d = { ...settings.downloads, ...(clean.downloads || {}) };
     d.enabled = !!d.enabled;
@@ -512,17 +528,15 @@ function updateSettings(patch) {
   if ('displayId' in clean || 'offsetY' in clean) placeIsland();
   if ('alwaysOnTop' in clean) applyOnTop();
   if ('autoStart' in clean) applyAutoStart();
-  if ('city' in clean) scheduleWeather(0);
+  if ('city' in clean || 'weatherEnabled' in clean) scheduleWeather(0);
   if (['theme', 'accent', 'opacity', 'musicStyle'].some(k => k in clean)) sendTheme();
   if ('volTarget' in clean || 'capsIndicator' in clean || 'eqReactive' in clean || 'eqStyle' in clean) sendPrefs();
   if ('notifications' in clean) broadcastNotifs();
-  if ('calendar' in clean) {
-    const urls = f => (f || []).map(x => x.id + x.url + x.enabled).join('|');
-    if (urls(clean.calendar.feeds) !== urls(prevCal.feeds)) refreshCalendars(true);
-    else calTick(true);
-  }
+  if ('calendar' in clean) calService.onSettingsChanged(prevCal, clean.calendar);
   if ('downloads' in clean) dlWatcher.restart();
-  afterWidgets(clean);
+  widgets.after(clean);
+  airAlert.after(clean, prevAlert);
+  clipHistory.after(clean);
   if ('tuning' in clean) applyTuning(patch.tuning || {});
   if ('uiLang' in clean) applyLanguage();
 
@@ -568,81 +582,10 @@ function applyTuning(changed) {
   sendTuning();
 }
 
-// ───────────────────────── Нативний міст (PowerShell) ─────────────────────────
-class NativeBridge {
-  constructor(script, mode = 'main') {
-    this.script = script;
-    this.mode = mode;
-    this.proc = null;
-    this.queue = [];
-    this.buf = '';
-    this.stopped = false;
-  }
-  start() {
-    if (!IS_WIN || this.stopped) return;
-    this.proc = spawn('powershell.exe',
-      ['-NoProfile', '-NoLogo', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', this.script, this.mode],
-      { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
-    this.buf = '';
-    this.proc.stdout.setEncoding('utf8');
-    this.proc.stdout.on('data', chunk => {
-      this.buf += chunk;
-      let i;
-      while ((i = this.buf.indexOf('\n')) >= 0) {
-        const line = this.buf.slice(0, i).replace(/^﻿/, '').trim();
-        this.buf = this.buf.slice(i + 1);
-        if (!line) continue;
-        const p = this.queue.shift();
-        if (!p) continue;
-        clearTimeout(p.timer);
-        try { p.resolve(JSON.parse(line)); } catch { p.resolve(null); }
-      }
-    });
-    this.proc.stderr.on('data', d => console.error('[native]', d.toString().trim()));
-    // Помилки запису в stdin (процес уже завершується) приходять подією, а не винятком —
-    // без обробника Node показує «Uncaught Exception: write after end».
-    this.proc.stdin.on('error', e => log(`native[${this.mode}]: stdin`, e.code || e.message));
-    this.proc.on('error', e => console.error('[native] spawn error', e));
-    log(`native[${this.mode}]: міст запущено`);
-    this.proc.on('exit', code => {
-      log(`native[${this.mode}]: міст завершився, код`, code);
-      this.proc = null;
-      this.queue.splice(0).forEach(p => { clearTimeout(p.timer); p.resolve(null); });
-      if (!this.stopped) setTimeout(() => this.start(), 3000);
-    });
-  }
-  request(cmd, timeout = 15000) {
-    return new Promise(resolve => {
-      const stdin = this.proc && this.proc.stdin;
-      if (this.stopped || !stdin || stdin.destroyed || stdin.writableEnded) return resolve(null);
-      const p = { resolve };
-      // Якщо відповідь зависла — перезапускаємо процес, щоб не зсунулась черга
-      p.timer = setTimeout(() => { if (this.proc) this.proc.kill(); }, timeout);
-      this.queue.push(p);
-      try { this.proc.stdin.write(cmd + '\n'); } catch { clearTimeout(p.timer); resolve(null); }
-    });
-  }
-  restart() {
-    if (!IS_WIN || this.stopped) return;
-    if (this.proc) { try { this.proc.kill(); } catch {} }   // обробник exit запустить заново
-    else this.start();
-  }
-  stop() {
-    this.stopped = true;
-    const proc = this.proc;
-    this.proc = null;
-    this.queue.splice(0).forEach(p => { clearTimeout(p.timer); p.resolve(null); });
-    if (proc) { try { proc.stdin.end(); proc.kill(); } catch {} }
-  }
-}
-
-function nativeScriptPath() {
-  // У зібраному застосунку скрипт лежить у app.asar.unpacked
-  return path.join(__dirname, 'native', 'bridge.ps1').replace('app.asar' + path.sep, 'app.asar.unpacked' + path.sep);
-}
-const native = new NativeBridge(nativeScriptPath(), 'main');
+// ───────────────────────── Нативний міст (PowerShell) — services/native-bridge.js ─────────────────────────
+const native = new NativeBridge(nativeScriptPath(), 'main', log);
 // Окремий процес лише для сповіщень: не чекає в черзі за мовою, музикою й обкладинками
-const notifBridge = new NativeBridge(nativeScriptPath(), 'notif');
+const notifBridge = new NativeBridge(nativeScriptPath(), 'notif', log);
 let notifFailures = 0;
 
 // ───────────────────────── Стан: мова, медіа, погода ─────────────────────────
@@ -790,7 +733,7 @@ async function pollMedia() {
     media = { ok: false };
   }
   send('state:media', media);
-  onMediaForLyrics();
+  widgets.onMedia();
 }
 
 // Гучність: окремої програми, що грає (якщо знайдено її аудіосесію), або системна
@@ -801,7 +744,7 @@ async function setVolume(v) {
   volBusy = true;
   while (volPending !== null) {
     const val = volPending; volPending = null;
-    ownVolAt = Date.now();
+    widgets.markOwnVolume();
     const r = await native.request('setvol ' + JSON.stringify({ t: settings.volTarget === 'master' ? 'master' : 'app', v: val }));
     if (r && media.ok) {
       media = { ...media, vol: { ...(media.vol || {}), [r.target === 'app' ? 'app' : 'master']: val, target: r.target } };
@@ -856,6 +799,12 @@ async function fetchWeather() {
 
 function scheduleWeather(delay) {
   clearTimeout(weatherTimer);
+  if (settings.weatherEnabled === false) {
+    weather = { off: true };
+    send('state:weather', weather);
+    return;
+  }
+  if (weather && weather.off) weather = null;
   weatherTimer = setTimeout(async () => {
     const ok = await fetchWeather();
     scheduleWeather(ok ? settings.tuning.weatherMin * 60 * 1000 : 2 * 60 * 1000);
@@ -1652,249 +1601,41 @@ ipcMain.on('eq:log', (_e, m) => log('еквалайзер:', String(m).slice(0, 
 ipcMain.on('app:open-data', () => require('electron').shell.openPath(app.getPath('userData')));
 ipcMain.on('app:open-log', () => require('electron').shell.openPath(logFile()));
 ipcMain.on('app:open-url', (_e, url) => {
-  if (/^https:\/\/(github\.com|open-meteo\.com|www\.electronjs\.org|gram\.js\.org|my\.telegram\.org)\//.test(String(url))) {
+  if (/^https:\/\/(github\.com|open-meteo\.com|www\.electronjs\.org|gram\.js\.org|my\.telegram\.org|alerts\.in\.ua|devs\.alerts\.in\.ua)\//.test(String(url))) {
     require('electron').shell.openExternal(String(url));
   }
 });
-// ───────────────────────── Календар і нагадування ─────────────────────────
-const CAL_COLORS = ['#60a5fa', '#f472b6', '#34d399', '#fbbf24', '#a78bfa', '#f87171', '#22d3ee', '#fb923c'];
-const CAL_REFRESH_MS = 15 * 60 * 1000;
-const calCacheFile = () => path.join(app.getPath('userData'), 'calendar-cache.json');
-const remindersFile = () => path.join(app.getPath('userData'), 'reminders.json');
-let calCache = {};          // id підписки → { events, fetchedAt, error, name }
-let reminders = [];         // власні нагадування: { id, text, at, created }
-let calTimer = null;
-let calLastSent = '';
-const calFired = new Set(); // які нагадування вже показано
-const calSnoozed = new Map(); // ключ події → коли показати знову
+// ───────────────────────── Календар і віджети — services/ ─────────────────────────
+const sendSettingsWin = (channel, data) => {
+  if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send(channel, data);
+};
+// запис в історію сповіщень без окремого тосту; false — такий ключ уже був
+function addToHistory(n) {
+  if (seenKeys.has(n.key)) return false;
+  seenKeys.add(n.key);
+  notifHistory.unshift(n);
+  if (notifHistory.length > NOTIF_MAX) notifHistory.length = NOTIF_MAX;
+  saveNotifs(); broadcastNotifs();
+  return true;
+}
+const calService = CalendarService.create({
+  getSettings: () => settings, send, sendSettingsWin, addToHistory, log
+});
+const widgets = Widgets.create({
+  getSettings: () => settings,
+  getMedia: () => media,
+  getSettingsWin: () => (settingsWin && !settingsWin.isDestroyed() ? settingsWin : null),
+  send, sendSettingsWin, log,
+  onClipText: () => clipHistory.onText()
+});
+const airAlert = AirAlert.create({ getSettings: () => settings, send, sendSettingsWin, addToHistory, log });
+const clipHistory = ClipHistory.create({ getSettings: () => settings, send, log });
 
-const CAL_ICON = 'data:image/svg+xml;base64,' + Buffer.from(
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#ef4444"/>' +
-  '<rect x="8" y="18" width="48" height="38" rx="6" fill="#fff"/><rect x="18" y="10" width="5" height="12" rx="2.5" fill="#fff"/>' +
-  '<rect x="41" y="10" width="5" height="12" rx="2.5" fill="#fff"/><g fill="#ef4444"><rect x="15" y="27" width="8" height="7" rx="2"/>' +
-  '<rect x="28" y="27" width="8" height="7" rx="2"/><rect x="41" y="27" width="8" height="7" rx="2"/><rect x="15" y="40" width="8" height="7" rx="2"/>' +
-  '<rect x="28" y="40" width="8" height="7" rx="2"/></g></svg>').toString('base64');
+// ───────────────────────── Завантаження браузерів ─────────────────────────
 const DL_ICON = 'data:image/svg+xml;base64,' + Buffer.from(
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#3b82f6"/>' +
   '<path d="M32 13v26M20 28l12 12 12-12" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>' +
   '<path d="M16 47h32" stroke="#fff" stroke-width="6" stroke-linecap="round"/></svg>').toString('base64');
-
-function cleanCalendar(c) {
-  const cur = { ...settings.calendar, ...(c || {}) };
-  const feeds = Array.isArray(cur.feeds) ? cur.feeds : [];
-  cur.feeds = feeds.slice(0, 20).map((f, i) => ({
-    id: /^[\w-]{1,40}$/.test(String(f.id || '')) ? String(f.id) : 'c' + Date.now().toString(36) + i,
-    name: String(f.name || '').trim().slice(0, 60),
-    url: String(f.url || '').trim().slice(0, 2000),
-    color: /^#[0-9a-f]{6}$/i.test(String(f.color || '')) ? f.color : CAL_COLORS[i % CAL_COLORS.length],
-    enabled: f.enabled !== false
-  })).filter(f => /^(https?|webcal):\/\//i.test(f.url));
-  cur.leadMin = [0, 1, 5, 10, 15, 30, 60].includes(Number(cur.leadMin)) ? Number(cur.leadMin) : 10;
-  cur.compactNext = cur.compactNext !== false;
-  cur.compactWindow = Math.max(5, Math.min(240, Math.round(Number(cur.compactWindow) || 60)));
-  return cur;
-}
-
-function loadCalendar() {
-  try { calCache = JSON.parse(fs.readFileSync(calCacheFile(), 'utf8')) || {}; } catch { calCache = {}; }
-  try { reminders = JSON.parse(fs.readFileSync(remindersFile(), 'utf8')); } catch { reminders = []; }
-  if (!Array.isArray(reminders)) reminders = [];
-  appIcons['atoll.calendar'] = CAL_ICON;
-  appIcons['atoll.downloads'] = DL_ICON;
-  // нагадування й події, що вже минули до запуску, повторно не показуємо
-  const now = Date.now();
-  for (const o of calOccurrences(now - 86400000, now)) {
-    if (o.start < now - 5 * 60000) { calFired.add('soon|' + o.key); calFired.add('now|' + o.key); }
-  }
-}
-function saveCalCache() {
-  try { fs.writeFileSync(calCacheFile(), JSON.stringify(calCache), 'utf8'); } catch (e) { log('календар: не вдалося зберегти кеш', e.message); }
-}
-function saveReminders() {
-  try { fs.writeFileSync(remindersFile(), JSON.stringify(reminders), 'utf8'); } catch (e) { log('нагадування: не вдалося зберегти', e.message); }
-}
-
-async function fetchFeed(feed) {
-  const url = feed.url.replace(/^webcal:\/\//i, 'https://');
-  const ctl = new AbortController();
-  const tm = setTimeout(() => ctl.abort(), 20000);
-  try {
-    const res = await net.fetch(url, { signal: ctl.signal, headers: { 'User-Agent': 'Atoll/' + app.getVersion(), Accept: 'text/calendar, */*' } });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const text = await res.text();
-    if (text.length > 15 * 1024 * 1024) throw new Error(t('Календар завеликий'));
-    if (!/BEGIN:VCALENDAR/i.test(text)) throw new Error(t('Це не календар iCal (.ics)'));
-    const events = Cal.parseICS(text);
-    const name = (/^X-WR-CALNAME:(.*)$/mi.exec(text) || [])[1];
-    return { events, name: name ? name.trim().slice(0, 60) : '', count: events.length };
-  } finally { clearTimeout(tm); }
-}
-
-let calRefreshing = false;
-async function refreshCalendars(force) {
-  if (calRefreshing) return;
-  calRefreshing = true;
-  try {
-    const now = Date.now();
-    const feeds = settings.calendar.feeds;
-    for (const id of Object.keys(calCache)) if (!feeds.some(f => f.id === id)) delete calCache[id];
-    for (const f of feeds.filter(f => f.enabled)) {
-      const c = calCache[f.id];
-      if (!force && c && c.url === f.url && now - (c.tryAt || c.fetchedAt || 0) < CAL_REFRESH_MS) continue;
-      try {
-        const r = await fetchFeed(f);
-        calCache[f.id] = { url: f.url, events: r.events, name: r.name, fetchedAt: Date.now(), tryAt: Date.now(), error: '' };
-        log('календар', f.name || f.id, ': подій', r.count);
-      } catch (e) {
-        const msg = e.name === 'AbortError' ? t('Час очікування вичерпано') : e.message;
-        calCache[f.id] = { ...(c && c.url === f.url ? c : { events: [] }), url: f.url, tryAt: Date.now(), error: msg };
-        log('календар', f.name || f.id, ': помилка', msg);
-      }
-    }
-    saveCalCache();
-  } finally { calRefreshing = false; }
-  calTick(true);
-}
-
-function calOccurrences(from, to) {
-  const out = [];
-  for (const f of settings.calendar.feeds) {
-    if (!f.enabled) continue;
-    const c = calCache[f.id];
-    if (!c || !Array.isArray(c.events)) continue;
-    try {
-      for (const o of Cal.expand(c.events, from, to, f.id)) {
-        o.color = f.color;
-        o.calName = f.name || c.name || '';
-        out.push(o);
-      }
-    } catch (e) { log('календар: помилка розгортання', f.id, e.message); }
-  }
-  for (const r of reminders) {
-    if (r.at < from || r.at > to) continue;
-    out.push({ key: 'rem|' + r.id, id: r.id, reminder: true, title: r.text, location: '', start: r.at, end: r.at, allDay: false, join: null, color: '#fbbf24', calName: t('Нагадування') });
-  }
-  return out.sort((a, b) => (a.start - b.start) || (b.allDay - a.allDay));
-}
-
-function calPayload() {
-  const now = new Date();
-  const from = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const items = calOccurrences(from, from + 8 * 86400000)
-    .filter(o => o.allDay ? o.end > now.getTime() : Math.max(o.end, o.start) >= now.getTime() - 60000)
-    .slice(0, 80);
-  const cs = settings.calendar;
-  return {
-    items,
-    settings: { leadMin: cs.leadMin, compactNext: cs.compactNext, compactWindow: cs.compactWindow },
-    hasFeeds: cs.feeds.length > 0,
-    feeds: cs.feeds.map(f => {
-      const c = calCache[f.id] || {};
-      return { id: f.id, ok: !!c.fetchedAt && !c.error, error: c.error || '', count: (c.events || []).length, fetchedAt: c.fetchedAt || 0, name: c.name || '' };
-    })
-  };
-}
-
-const calTimeFmt = () => new Intl.DateTimeFormat(I18N.locale(), { hour: '2-digit', minute: '2-digit' });
-function calWhen(o) {
-  if (o.allDay) return t('Весь день');
-  const f = calTimeFmt();
-  return o.end > o.start ? `${f.format(o.start)}–${f.format(o.end)}` : f.format(o.start);
-}
-
-function calAlert(o, kind) {
-  const p = { ...o, kind, icon: CAL_ICON };
-  send('cal:alert', p);
-  // і в історію сповіщень — без окремого тосту
-  const key = `cal|${kind}|${o.key}`;
-  if (!seenKeys.has(key)) {
-    seenKeys.add(key);
-    const body = [kind === 'soon' ? t('Через {n} хв', { n: Math.max(1, Math.round((o.start - Date.now()) / 60000)) }) : (o.reminder ? '' : t('Починається зараз')),
-      o.reminder ? '' : calWhen(o), o.location].filter(Boolean).join(' · ');
-    notifHistory.unshift({
-      key, id: 0, appKey: 'atoll.calendar', aumid: '', kind: 'calendar',
-      app: o.reminder ? t('Нагадування') : (o.calName || t('Календар')),
-      title: o.title || t('Подія'), body, time: Date.now(), read: false, link: o.join || ''
-    });
-    if (notifHistory.length > NOTIF_MAX) notifHistory.length = NOTIF_MAX;
-    saveNotifs(); broadcastNotifs();
-  }
-  log('календар: нагадування', kind, o.title);
-}
-
-function calTick(forceSend) {
-  const now = Date.now();
-  // пора оновити підписки?
-  if (settings.calendar.feeds.some(f => f.enabled && (!calCache[f.id] || now - (calCache[f.id].tryAt || 0) > CAL_REFRESH_MS))) refreshCalendars(false);
-
-  const lead = settings.calendar.leadMin * 60000;
-  for (const o of calOccurrences(now - 10 * 60000, now + Math.max(lead, 60000) + 60000)) {
-    if (o.allDay) continue;
-    const sn = calSnoozed.get(o.key);
-    if (sn) {
-      if (now >= sn) { calSnoozed.delete(o.key); calAlert(o, 'snooze'); }
-      continue;
-    }
-    if (!o.reminder && lead > 0 && now >= o.start - lead && now < o.start - 30000 && !calFired.has('soon|' + o.key)) {
-      calFired.add('soon|' + o.key);
-      calAlert(o, 'soon');
-    } else if (now >= o.start - 15000 && now < o.start + 5 * 60000 && !calFired.has('now|' + o.key)) {
-      calFired.add('now|' + o.key);
-      calFired.add('soon|' + o.key);
-      calAlert(o, 'now');
-    }
-  }
-  // виконані нагадування прибираємо через годину
-  const before = reminders.length;
-  reminders = reminders.filter(r => r.at > now - 3600000);
-  if (reminders.length !== before) saveReminders();
-
-  const p = calPayload();
-  const sig = JSON.stringify(p);
-  if (forceSend || sig !== calLastSent) {
-    calLastSent = sig;
-    send('cal:state', p);
-    if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send('cal:state', p);
-  }
-}
-
-ipcMain.handle('cal:get', () => calPayload());
-ipcMain.handle('cal:add-reminder', (_e, r) => {
-  const text = String((r && r.text) || '').trim().slice(0, 200);
-  const at = Number(r && r.at);
-  if (!text) return { ok: false, error: t('Напишіть, про що нагадати') };
-  if (!Number.isFinite(at) || at < Date.now() - 60000) return { ok: false, error: t('Час уже минув') };
-  if (reminders.length >= 200) return { ok: false, error: t('Забагато нагадувань') };
-  reminders.push({ id: 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), text, at, created: Date.now() });
-  saveReminders();
-  calTick(true);
-  return { ok: true };
-});
-ipcMain.on('cal:remove-reminder', (_e, id) => {
-  reminders = reminders.filter(r => r.id !== id);
-  saveReminders();
-  calTick(true);
-});
-ipcMain.on('cal:snooze', (_e, { key, min }) => {
-  const m = Math.max(1, Math.min(120, Number(min) || 5));
-  calSnoozed.set(String(key), Date.now() + m * 60000);
-});
-ipcMain.on('cal:open', (_e, url) => {
-  if (/^https?:\/\//i.test(String(url || ''))) require('electron').shell.openExternal(String(url));
-});
-ipcMain.handle('cal:refresh', async () => { await refreshCalendars(true); return calPayload(); });
-ipcMain.handle('cal:test', async (_e, url) => {
-  url = String(url || '').trim();
-  if (!/^(https?|webcal):\/\//i.test(url)) return { ok: false, error: t('Потрібне посилання, що починається з https:// або webcal://') };
-  try {
-    const r = await fetchFeed({ url });
-    return { ok: true, count: r.count, name: r.name };
-  } catch (e) {
-    return { ok: false, error: e.name === 'AbortError' ? t('Час очікування вичерпано') : e.message };
-  }
-});
-
-// ───────────────────────── Завантаження браузерів ─────────────────────────
 const recentDownloads = new Map();   // id → { path, name } — для «Відкрити» / «Показати в папці»
 function dlFolders() {
   const d = settings.downloads;
@@ -1924,9 +1665,44 @@ async function onDownloadDone(d) {
     saveNotifs(); broadcastNotifs();
   }
 }
+// загальний розмір з історії Chromium-браузерів → відсотки й час до завершення
+const dlTotals = new Map();     // id → байтів усього
+let dlList = [], dlLookupAt = 0, dlLookupBusy = false;
+const dlDiagLogged = new Set();
+function sendDl() {
+  const list = dlList.map(d => {
+    const total = dlTotals.get(d.id) || 0;
+    return { id: d.id, name: d.name, size: d.size, speed: d.speed, browser: d.browser, startedAt: d.startedAt,
+      total: total >= d.size ? total : 0 };
+  });
+  send('dl:state', list);
+}
+async function lookupDlTotals() {
+  const need = dlList.filter(d => !dlTotals.has(d.id) && d.path);
+  if (!need.length || dlLookupBusy || Date.now() - dlLookupAt < 2500) return;
+  dlLookupBusy = true; dlLookupAt = Date.now();
+  try {
+    const r = await BrowserTotals.lookup(need.map(d => ({ id: d.id, path: d.path, size: d.size })));
+    let found = false;
+    for (const [id, total] of Object.entries(r)) if (!dlTotals.has(id)) { dlTotals.set(id, total); found = true; log('завантаження: розмір', fmtSize(total)); }
+    if (found) sendDl();
+    // один раз на завантаження пояснюємо в журналі, чому розміру ще немає
+    const dg = BrowserTotals.lookup.diag || {};
+    for (const d of need) if (!r[d.id] && !dlDiagLogged.has(d.id) && Date.now() - d.startedAt > 12000) {
+      dlDiagLogged.add(d.id);
+      log('завантаження: розмір невідомий —', d.name || d.path, `| баз історії: ${dg.bases}, записів: ${dg.rows}, активних: ${dg.active}` + (dg.error ? ', помилка: ' + dg.error : '') + (d.browser === 'Firefox' ? ' (Firefox розміру не записує)' : ''));
+    }
+  } catch (e) { log('завантаження: розмір невідомий', e.message); }
+  finally { dlLookupBusy = false; }
+}
 const dlWatcher = Downloads.create({
   getFolders: dlFolders,
-  onUpdate: list => send('dl:state', list),
+  onUpdate: list => {
+    dlList = list;
+    for (const id of [...dlTotals.keys()]) if (!list.some(d => d.id === id)) dlTotals.delete(id);
+    sendDl();
+    lookupDlTotals();
+  },
   onDone: d => { onDownloadDone(d).catch(e => log('завантаження:', e.message)); },
   log
 });
@@ -1946,344 +1722,6 @@ ipcMain.handle('dl:pick-folder', async () => {
   return r.canceled || !r.filePaths[0] ? null : r.filePaths[0];
 });
 
-
-// ───────────────────────── Віджети: текст пісні, скріншоти, мікрофон/камера, Bluetooth, гучність/яскравість, курси ─────────────────────────
-const sysBridge = new NativeBridge(nativeScriptPath(), 'sys');
-let sysTimer = null, privTimer = null, btTimer = null, fxTimer = null;
-let ownVolAt = 0;
-
-function widgetPrefs() {
-  return { lyrics: settings.lyrics, shots: { enabled: settings.shots.enabled }, privacy: settings.privacy,
-    bluetooth: settings.bluetooth, osd: settings.osd, fx: settings.fx };
-}
-
-// ── Текст пісні (LRCLIB — відкрита база текстів із часовими мітками) ──
-const lyricsCacheFile = () => path.join(app.getPath('userData'), 'lyrics-cache.json');
-let lyricsCache = null, lyricsKey = '', lyricsNow = null;
-function loadLyricsCache() {
-  if (lyricsCache) return;
-  try { lyricsCache = JSON.parse(fs.readFileSync(lyricsCacheFile(), 'utf8')) || {}; } catch { lyricsCache = {}; }
-}
-function saveLyricsCache() {
-  const keys = Object.keys(lyricsCache);
-  if (keys.length > 300) keys.sort((a, b) => (lyricsCache[a].at || 0) - (lyricsCache[b].at || 0)).slice(0, keys.length - 300).forEach(k => delete lyricsCache[k]);
-  try { fs.writeFileSync(lyricsCacheFile(), JSON.stringify(lyricsCache), 'utf8'); } catch {}
-}
-// назви з YouTube у браузері: «Виконавець - Пісня (Official Video)»
-function cleanTrack(title, artist) {
-  let t0 = String(title || '').replace(/\s*[\(\[][^)\]]*(official|video|audio|lyric|visuali[sz]er|music video|mv|hd|4k|remaster)[^)\]]*[\)\]]/gi, '')
-    .replace(/\s*\|.*$/, '').trim();
-  let a = String(artist || '').replace(/\s*-\s*Topic$/i, '').replace(/VEVO$/i, '').trim();
-  const m = /^(.+?)\s+[-–—]\s+(.+)$/.exec(t0);
-  if (m && (!a || t0.toLowerCase().startsWith(a.toLowerCase()) || /youtube|chrome|edge|firefox|opera/i.test(media.app || ''))) { a = m[1].trim(); t0 = m[2].trim(); }
-  a = a.split(/\s*(?:,|&| feat\.? | ft\.? | x )\s*/i)[0];
-  return { title: t0, artist: a };
-}
-function parseLrc(text) {
-  const out = [];
-  for (const line of String(text || '').split(/\r?\n/)) {
-    const tags = [...line.matchAll(/\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]/g)];
-    if (!tags.length) continue;
-    const txt = line.replace(/\[[^\]]*\]/g, '').trim();
-    for (const m of tags) {
-      const ms = (+m[1] * 60 + +m[2]) * 1000 + (m[3] ? Math.round(+('0.' + m[3]) * 1000) : 0);
-      out.push([ms, txt]);
-    }
-  }
-  return out.sort((a, b) => a[0] - b[0]);
-}
-async function lrclib(pathq) {
-  const res = await net.fetch('https://lrclib.net' + pathq, { headers: { 'User-Agent': `Atoll/${app.getVersion()} (https://github.com/codmlifer/Atoll)` } });
-  if (res.status === 404) return null;
-  if (!res.ok) throw new Error('LRCLIB ' + res.status);
-  return res.json();
-}
-async function fetchLyrics(m) {
-  const { title, artist } = cleanTrack(m.title, m.artist);
-  if (!title) return { found: false };
-  const key = (artist + '|' + title).toLowerCase();
-  loadLyricsCache();
-  const c = lyricsCache[key];
-  if (c && (c.found || Date.now() - c.at < 86400000)) return c;
-  let r = null;
-  const q = new URLSearchParams({ track_name: title, artist_name: artist });
-  if (m.album) q.set('album_name', m.album);
-  if (m.duration > 0) q.set('duration', String(Math.round(m.duration)));
-  try { r = await lrclib('/api/get?' + q); } catch (e) { log('текст пісні:', e.message); }
-  if (!r || (!r.syncedLyrics && !r.plainLyrics)) {
-    const sq = new URLSearchParams(artist ? { track_name: title, artist_name: artist } : { q: title });
-    try {
-      const list = await lrclib('/api/search?' + sq) || [];
-      const dur = m.duration || 0;
-      const ok = list.filter(x => !dur || !x.duration || Math.abs(x.duration - dur) < 6);
-      r = ok.find(x => x.syncedLyrics) || ok.find(x => x.plainLyrics) || null;
-    } catch (e) { log('текст пісні (пошук):', e.message); }
-  }
-  const res = r && (r.syncedLyrics || r.plainLyrics)
-    ? { found: true, synced: r.syncedLyrics ? parseLrc(r.syncedLyrics) : [], plain: r.plainLyrics ? r.plainLyrics.split(/\r?\n/) : [], instrumental: !!r.instrumental, at: Date.now() }
-    : { found: false, at: Date.now() };
-  lyricsCache[key] = res;
-  saveLyricsCache();
-  log('текст пісні:', artist, '—', title, res.found ? (res.synced.length ? 'синхронізований' : 'без міток часу') : 'не знайдено');
-  return res;
-}
-function onMediaForLyrics() {
-  if (!settings.lyrics.enabled || !media.ok || !media.title) return;
-  const key = `${media.title}|${media.artist}`;
-  if (key === lyricsKey) return;
-  lyricsKey = key;
-  lyricsNow = { key, status: 'loading' };
-  send('lyrics', lyricsNow);
-  fetchLyrics(media).then(r => {
-    if (lyricsKey !== key) return;
-    lyricsNow = { key, status: r.found ? 'ok' : 'none', synced: r.synced || [], plain: r.plain || [] };
-    send('lyrics', lyricsNow);
-  }).catch(e => log('текст пісні:', e.message));
-}
-
-// ── Скріншоти: нове зображення в буфері обміну (Win+Shift+S, PrtSc, «Ножиці») ──
-let clipSeq = null, lastShotHash = '';
-const shots = new Map();     // id → { png, w, h, at, saved }
-function handleClipImage() {
-  const { clipboard } = require('electron');
-  const img = clipboard.readImage();
-  if (img.isEmpty()) return;
-  const { width, height } = img.getSize();
-  if (width < 32 || height < 32) return;
-  const png = img.toPNG();
-  const hash = require('crypto').createHash('sha1').update(png).digest('hex');
-  if (hash === lastShotHash) return;
-  lastShotHash = hash;
-  const id = 's' + Date.now().toString(36);
-  shots.set(id, { png, w: width, h: height, at: Date.now() });
-  while (shots.size > 5) shots.delete(shots.keys().next().value);
-  const thumb = (width / height > 2.6 ? img.resize({ width: 300 }) : img.resize({ height: 116 })).toDataURL();
-  log('скріншот у буфері:', width + '×' + height);
-  send('shot:new', { id, thumb, w: width, h: height });
-}
-function shotName(at) {
-  const d = new Date(at), p = n => String(n).padStart(2, '0');
-  return `${t('Знімок екрана')} ${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}.png`;
-}
-function shotFolder() { return settings.shots.folder || path.join(app.getPath('pictures'), 'Screenshots'); }
-function saveShot(id, temp) {
-  const s = shots.get(String(id));
-  if (!s) return null;
-  if (!temp && s.saved && fs.existsSync(s.saved)) return s.saved;
-  const dir = temp ? path.join(app.getPath('temp'), 'atoll-shots') : shotFolder();
-  fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, shotName(s.at));
-  fs.writeFileSync(file, s.png);
-  if (!temp) s.saved = file;
-  return file;
-}
-ipcMain.handle('shot:save', (_e, id) => {
-  try { const f = saveShot(id, false); if (f) log('скріншот збережено:', f); return f ? { ok: true, path: f } : { ok: false }; }
-  catch (e) { return { ok: false, error: e.message }; }
-});
-ipcMain.on('shot:show', (_e, id) => { const s = shots.get(String(id)); if (s && s.saved) require('electron').shell.showItemInFolder(s.saved); });
-ipcMain.on('shot:open', (_e, id) => {
-  try { const s = shots.get(String(id)); const f = (s && s.saved) || saveShot(id, true); if (f) require('electron').shell.openPath(f); } catch (e) { log('скріншот:', e.message); }
-});
-ipcMain.on('shot:edit', (_e, id) => {
-  try {
-    const s = shots.get(String(id)); const f = (s && s.saved) || saveShot(id, true);
-    if (f) spawn('mspaint.exe', [f], { detached: true, stdio: 'ignore' }).unref();
-  } catch (e) { log('скріншот:', e.message); }
-});
-ipcMain.handle('shot:pick-folder', async () => {
-  const { dialog } = require('electron');
-  const r = await dialog.showOpenDialog(settingsWin && !settingsWin.isDestroyed() ? settingsWin : undefined, { properties: ['openDirectory'], defaultPath: shotFolder() });
-  return r.canceled || !r.filePaths[0] ? null : r.filePaths[0];
-});
-ipcMain.handle('shot:default-folder', () => path.join(app.getPath('pictures'), 'Screenshots'));
-
-// ── Гучність і яскравість (своє табло замість стандартного) ──
-let lastVol = null, lastMute = null, lastBr = null, osdHidden = false;
-async function sysTick() {
-  if (busy.sys) return;
-  busy.sys = true;
-  const o = settings.osd;
-  const wantHide = !!(o.volume && o.hideNative);
-  const arg = { br: !!o.brightness, hideOsd: wantHide, restoreOsd: !wantHide && osdHidden };
-  const r = await sysBridge.request('tick ' + JSON.stringify(arg));
-  busy.sys = false;
-  if (!r || !r.ok) return;
-  osdHidden = wantHide;
-  // буфер обміну
-  if (clipSeq === null) clipSeq = r.clipSeq;
-  else if (r.clipSeq !== clipSeq) {
-    clipSeq = r.clipSeq;
-    if (r.clipImg && settings.shots.enabled) { try { handleClipImage(); } catch (e) { log('скріншот:', e.message); } }
-  }
-  // гучність
-  if (typeof r.vol === 'number' && r.vol >= 0) {
-    const changed = lastVol !== null && (Math.abs(r.vol - lastVol) > 0.004 || r.muted !== lastMute);
-    lastVol = r.vol; lastMute = r.muted;
-    if (changed && o.volume && Date.now() - ownVolAt > 1500) send('osd', { kind: 'vol', v: r.vol, muted: !!r.muted });
-  }
-  // яскравість
-  if (typeof r.br === 'number' && r.br >= 0) {
-    const changed = lastBr !== null && r.br !== lastBr;
-    lastBr = r.br;
-    if (changed && o.brightness) send('osd', { kind: 'br', v: r.br / 100 });
-  }
-}
-
-// ── Мікрофон і камера ──
-let privNow = { mic: [], cam: [] };
-async function privTick() {
-  if (busy.priv || !settings.privacy.enabled) {
-    if (!settings.privacy.enabled && (privNow.mic.length || privNow.cam.length)) { privNow = { mic: [], cam: [] }; send('priv:state', privNow); }
-    return;
-  }
-  busy.priv = true;
-  const self = path.basename(process.execPath, '.exe').toLowerCase();
-  const r = await sysBridge.request('privacy ' + self);
-  busy.priv = false;
-  if (!r || !r.ok) return;
-  const next = { mic: (r.mic || []).filter(Boolean), cam: (r.cam || []).filter(Boolean) };
-  if (JSON.stringify(next) !== JSON.stringify(privNow)) {
-    const started = { mic: next.mic.filter(x => !privNow.mic.includes(x)), cam: next.cam.filter(x => !privNow.cam.includes(x)) };
-    privNow = next;
-    log('мікрофон:', next.mic.join(', ') || '—', '· камера:', next.cam.join(', ') || '—');
-    send('priv:state', { ...privNow, started, toast: settings.privacy.toast });
-  }
-}
-
-// ── Bluetooth ──
-let btNow = null;           // null — ще не було першої відповіді (без тостів на старті)
-const btLow = new Set();
-function btKind(d) {
-  const n = (d.name || '').toLowerCase();
-  if (d.major === 4 || /buds|pods|head|ear|наушн|навушн|jbl|sony wh|wf-|bose|speaker|колонк|soundcore/.test(n)) return 'audio';
-  if (/mouse|миш|мыш|mx master|keyboard|клав|keys/.test(n)) return /mouse|миш|мыш|master/.test(n) ? 'mouse' : 'keyboard';
-  if (d.major === 2 || /phone|iphone|galaxy|pixel|redmi|xiaomi/.test(n)) return 'phone';
-  if (/watch|band|годинн/.test(n)) return 'watch';
-  if (/controller|gamepad|xbox|dualsense|джойст/.test(n)) return 'gamepad';
-  return d.major === 5 ? 'keyboard' : 'other';
-}
-async function btTick() {
-  if (busy.bt || !settings.bluetooth.enabled) return;
-  busy.bt = true;
-  const r = await sysBridge.request('bt');
-  busy.bt = false;
-  if (!r || !r.ok || r.pending) return;
-  const list = (r.devices || []).map(d => ({ id: d.id, name: d.name || 'Bluetooth', battery: d.battery >= 0 ? d.battery : null, kind: btKind(d) }));
-  const prev = btNow;
-  btNow = list;
-  if (prev) {
-    const t0 = settings.bluetooth.toast;
-    for (const d of list) if (!prev.some(p => p.id === d.id)) { log('Bluetooth: підключено', d.name, d.battery != null ? d.battery + '%' : ''); if (t0) send('bt:event', { type: 'connected', device: d }); }
-    for (const p of prev) if (!list.some(d => d.id === p.id)) { log('Bluetooth: відключено', p.name); if (t0) send('bt:event', { type: 'disconnected', device: p }); btLow.delete(p.id); }
-    for (const d of list) {
-      const low = d.battery != null && d.battery <= settings.bluetooth.lowAt;
-      if (low && !btLow.has(d.id)) { btLow.add(d.id); send('bt:event', { type: 'low', device: d }); }
-      else if (!low) btLow.delete(d.id);
-    }
-  } else list.forEach(d => { if (d.battery != null && d.battery <= settings.bluetooth.lowAt) btLow.add(d.id); });
-  if (r.error) log('Bluetooth:', r.error);
-  if (JSON.stringify(prev) !== JSON.stringify(list)) send('bt:state', list);
-}
-
-// ── Курси валют (офіційні курси НБУ) ──
-const FX_SYMBOL = { USD: '$', EUR: '€', GBP: '£', PLN: 'zł', JPY: '¥', CNY: '¥', CHF: '₣', CZK: 'Kč', UAH: '₴', TRY: '₺', ILS: '₪', INR: '₹', KZT: '₸', GEL: '₾', MDL: 'L', CAD: 'C$', AUD: 'A$', SEK: 'kr', NOK: 'kr', DKK: 'kr', HUF: 'Ft', RON: 'lei' };
-let fxData = null;   // { date, rates: {CC: {rate, name}}, prev: {CC: rate} }
-const fxFile = () => path.join(app.getPath('userData'), 'fx-cache.json');
-async function nbu(dateStr) {
-  const url = 'https://bank.gov.ua/NBUStatService/v1/statdirectory/exchange?json' + (dateStr ? '&date=' + dateStr : '');
-  const res = await net.fetch(url, { headers: { 'User-Agent': 'Atoll' } });
-  if (!res.ok) throw new Error('НБУ ' + res.status);
-  return res.json();
-}
-async function refreshFx() {
-  if (!settings.fx.enabled) return;
-  try {
-    const cur = await nbu();
-    if (!Array.isArray(cur) || !cur.length) throw new Error('порожня відповідь');
-    const rates = {};
-    for (const x of cur) rates[x.cc] = { rate: x.rate, name: x.txt };
-    const [d, m, y] = String(cur[0].exchangedate).split('.').map(Number);
-    const prevDay = new Date(y, m - 1, d - 1);
-    const ds = `${prevDay.getFullYear()}${String(prevDay.getMonth() + 1).padStart(2, '0')}${String(prevDay.getDate()).padStart(2, '0')}`;
-    const prev = {};
-    try { for (const x of await nbu(ds)) prev[x.cc] = x.rate; } catch {}
-    fxData = { date: cur[0].exchangedate, rates, prev, at: Date.now() };
-    try { fs.writeFileSync(fxFile(), JSON.stringify(fxData), 'utf8'); } catch {}
-    log('курси НБУ на', fxData.date, ': валют', cur.length);
-  } catch (e) {
-    log('курси валют:', e.message);
-    if (!fxData) { try { fxData = JSON.parse(fs.readFileSync(fxFile(), 'utf8')); } catch {} }
-  }
-  sendFx();
-}
-function fxPayload() {
-  const f = settings.fx;
-  if (!fxData) return { enabled: f.enabled, items: [], all: [], base: f.base };
-  const R = cc => cc === 'UAH' ? 1 : (fxData.rates[cc] && fxData.rates[cc].rate);
-  const P = cc => cc === 'UAH' ? 1 : fxData.prev[cc];
-  const base = R(f.base) ? f.base : 'UAH';
-  const items = f.list.filter(cc => cc !== base && R(cc)).map(cc => {
-    const v = R(cc) / R(base), pv = P(cc) && P(base) ? P(cc) / P(base) : null;
-    return { cc, name: cc === 'UAH' ? t('Українська гривня') : fxData.rates[cc].name, sym: FX_SYMBOL[cc] || '', value: v, prev: pv };
-  });
-  const all = [{ cc: 'UAH', name: t('Українська гривня') }, ...Object.entries(fxData.rates).map(([cc, x]) => ({ cc, name: x.name }))]
-    .sort((a, b) => a.cc.localeCompare(b.cc));
-  return { enabled: f.enabled, date: fxData.date, base, baseSym: FX_SYMBOL[base] || base, items, all, compact: f.compact };
-}
-function sendFx() {
-  const p = fxPayload();
-  send('fx:state', p);
-  if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send('fx:state', p);
-}
-ipcMain.handle('fx:get', () => fxPayload());
-
-function sendWidgets() {
-  send('state:widgets', widgetPrefs());
-  if (lyricsNow) send('lyrics', lyricsNow);
-  send('priv:state', privNow);
-  if (btNow) send('bt:state', btNow);
-  send('fx:state', fxPayload());
-}
-function startWidgets() {
-  if (!IS_WIN) return;
-  sysBridge.start();
-  sysTimer = setInterval(sysTick, 250);
-  privTimer = setInterval(privTick, 1500);
-  btTimer = setInterval(btTick, 4000);
-  setTimeout(refreshFx, 4000);
-  fxTimer = setInterval(refreshFx, 60 * 60 * 1000);
-}
-function stopWidgets() {
-  [sysTimer, privTimer, btTimer, fxTimer].forEach(clearInterval);
-  sysBridge.stop();
-}
-function cleanWidgets(clean) {
-  const B = v => !!v;
-  if ('lyrics' in clean) { const l = { ...settings.lyrics, ...clean.lyrics }; clean.lyrics = { enabled: B(l.enabled), compact: B(l.compact) }; }
-  if ('shots' in clean) {
-    const s = { ...settings.shots, ...clean.shots };
-    clean.shots = { enabled: B(s.enabled), folder: typeof s.folder === 'string' && (!s.folder || path.isAbsolute(s.folder)) ? s.folder : '' };
-  }
-  if ('privacy' in clean) { const p = { ...settings.privacy, ...clean.privacy }; clean.privacy = { enabled: B(p.enabled), toast: B(p.toast) }; }
-  if ('bluetooth' in clean) {
-    const b = { ...settings.bluetooth, ...clean.bluetooth };
-    clean.bluetooth = { enabled: B(b.enabled), toast: B(b.toast), lowAt: Math.max(5, Math.min(50, Math.round(Number(b.lowAt) || 15))) };
-  }
-  if ('osd' in clean) { const o = { ...settings.osd, ...clean.osd }; clean.osd = { volume: B(o.volume), brightness: B(o.brightness), hideNative: B(o.hideNative) }; }
-  if ('fx' in clean) {
-    const f = { ...settings.fx, ...clean.fx };
-    const cc = x => /^[A-Z]{3}$/.test(String(x)) ? String(x) : null;
-    const list = [...new Set((Array.isArray(f.list) ? f.list : []).map(cc).filter(Boolean))].slice(0, 12);
-    clean.fx = { enabled: B(f.enabled), base: cc(f.base) || 'UAH', list, compact: f.compact && list.includes(f.compact) ? f.compact : '' };
-  }
-}
-function afterWidgets(clean) {
-  if (['lyrics', 'shots', 'privacy', 'bluetooth', 'osd', 'fx'].some(k => k in clean)) send('state:widgets', widgetPrefs());
-  if ('lyrics' in clean && settings.lyrics.enabled) { lyricsKey = ''; onMediaForLyrics(); }
-  if ('fx' in clean) { if (settings.fx.enabled && !fxData) refreshFx(); else sendFx(); }
-  if ('bluetooth' in clean && !settings.bluetooth.enabled) { btNow = null; send('bt:state', []); }
-}
 
 ipcMain.handle('app:reset', () => {
   // скидаємо лише налаштування; історію сповіщень і сесію Telegram не чіпаємо
@@ -2345,11 +1783,16 @@ function checkInputHealth(now) {
 
 function setClickThrough(through) {
   if (!islandWin || islandWin.isDestroyed()) return;
-  if (through) islandWin.setIgnoreMouseEvents(true, { forward: true });
-  else islandWin.setIgnoreMouseEvents(false);
+  islandWin.setIgnoreMouseEvents(!!through);
 }
 
+let lastPollAt = 0;
 function pollCursor() {
+  // таймер «проспав» понад 8 с — комп'ютер або екран спав. Windows не завжди надсилає
+  // resume / unlock-screen (наприклад, коли лише гас екран), тож відновлюємось самі
+  const tNow = Date.now();
+  if (lastPollAt && tNow - lastPollAt > 8000) recoverAfterWake('пауза ' + Math.round((tNow - lastPollAt) / 1000) + ' с');
+  lastPollAt = tNow;
   if (!islandWin || islandWin.isDestroyed() || !islandWin.isVisible()) return;
   const p = screen.getCursorScreenPoint();
   const b = islandWin.getBounds();
@@ -2394,8 +1837,10 @@ function recoverAfterWake(reason) {
     recreateIsland('wake: ' + reason);   // нове вікно замість «латання» старого
     native.restart();                    // свіжий зв'язок із медіа-сесіями Windows
     notifBridge.restart();
-    sysBridge.restart();
+    widgets.restartBridge();
     tgApi.ensureConnected();
+    // монітори після сну «прокидаються» з запізненням — ще раз ставимо острівець на місце
+    setTimeout(() => { placeIsland(); applyOnTop(); setClickThrough(!mouseInside); }, 4000);
   }, 1500);
 }
 ipcMain.on('island:ready', () => {
@@ -2409,9 +1854,11 @@ ipcMain.on('island:ready', () => {
   send('state:media', media);
   if (weather) send('state:weather', weather);
   send('state:platform', { platform: process.platform });
-  send('cal:state', calPayload());
-  send('dl:state', dlWatcher.snapshot());
-  sendWidgets();
+  send('cal:state', calService.payload());
+  sendDl();
+  widgets.sendAll();
+  send('alert:state', airAlert.payload());
+  clipHistory.broadcast();
 });
 ipcMain.on('media:cmd', (_e, cmd) => mediaCommand(cmd));
 ipcMain.on('settings:open', (_e, section) => openSettings(section));
@@ -2431,7 +1878,12 @@ app.whenReady().then(() => {
   checkJustUpdated();
   setTimeout(refreshFavoriteIcons, 4000);
   loadNotifs();
-  loadCalendar();
+  calService.load();
+  appIcons['atoll.calendar'] = calService.ICON;
+  appIcons['atoll.downloads'] = DL_ICON;
+  appIcons['atoll.alert'] = airAlert.ICON;
+  airAlert.load();
+  clipHistory.load();
   createIsland();
   initTelegramApi();
   updater.init({
@@ -2473,10 +1925,10 @@ app.whenReady().then(() => {
     tgTimer = setInterval(pollTelegram, 10000);
   }
   scheduleWeather(500);
-  setTimeout(() => refreshCalendars(false), 2500);
-  calTimer = setInterval(() => calTick(false), 15000);
+  calService.start();
   dlWatcher.start();
-  startWidgets();
+  widgets.start();
+  airAlert.start();
 });
 
 app.on('second-instance', openSettings);
@@ -2486,9 +1938,10 @@ app.on('before-quit', () => {
   // (інакше під час «Оновити» → quitAndInstall вилітало «write after end»).
   [topmostTimer, langTimer, notifTimer, cursorTimer, mediaTimer, tgTimer].forEach(clearInterval);
   clearTimeout(weatherTimer);
-  clearInterval(calTimer);
+  calService.stop();
   dlWatcher.stop();
-  stopWidgets();
+  widgets.stop();
+  airAlert.stop();
   native.stop();
   notifBridge.stop();
 });

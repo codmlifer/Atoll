@@ -5,7 +5,8 @@ const CHANNELS = [
   'state:media', 'state:lang', 'state:weather', 'state:platform', 'state:theme',
   'island:hover', 'settings:changed', 'notif:new', 'notif:history', 'notif:icon', 'tg:state', 'call:state', 'state:tuning', 'update:state', 'fav:list', 'settings:goto', 'fav:icon', 'state:caps', 'state:prefs', 'update:notify',
   'cal:state', 'cal:alert', 'dl:state', 'dl:done', 'update:rollback',
-  'state:widgets', 'lyrics', 'shot:new', 'osd', 'priv:state', 'bt:state', 'bt:event', 'fx:state'
+  'state:widgets', 'lyrics', 'shot:new', 'osd', 'priv:state', 'bt:state', 'bt:event', 'fx:state',
+  'alert:state', 'alert:event', 'alert:info', 'clip:state'
 ];
 
 contextBridge.exposeInMainWorld('myland', {
@@ -82,6 +83,18 @@ contextBridge.exposeInMainWorld('myland', {
   shotPickFolder: () => ipcRenderer.invoke('shot:pick-folder'),
   shotDefaultFolder: () => ipcRenderer.invoke('shot:default-folder'),
   fxGet: () => ipcRenderer.invoke('fx:get'),
+
+  // повітряна тривога
+  alertInfo: () => ipcRenderer.invoke('alert:info'),
+  alertSetToken: token => ipcRenderer.invoke('alert:set-token', token),
+  alertClearToken: () => ipcRenderer.invoke('alert:clear-token'),
+
+  // історія буфера обміну
+  clipGet: () => ipcRenderer.invoke('clip:get'),
+  clipCopy: id => ipcRenderer.send('clip:copy', id),
+  clipPin: id => ipcRenderer.send('clip:pin', id),
+  clipDelete: id => ipcRenderer.send('clip:delete', id),
+  clipClear: () => ipcRenderer.send('clip:clear'),
   eqLog: m => ipcRenderer.send('eq:log', m),
   updateNotes: what => ipcRenderer.invoke('update:notes', what || 'update'),
   releasesUrl: () => ipcRenderer.invoke('update:releases-url'),

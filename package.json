@@ -26,8 +26,11 @@
     "copyright": "© 2026 Володя",
     "files": [
       "main.js",
+      "services/**/*",
       "calendar.js",
       "downloads.js",
+      "browser-totals.js",
+      "vendor/**/*",
       "preload.js",
       "tg.js",
       "updater.js",

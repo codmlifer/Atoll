@@ -17,12 +17,13 @@ function create({ getFolders, onUpdate, onDone, log }) {
   function finalName(file) { return file.replace(PARTIAL_RE, ''); }
   function prettyName(file) {
     const base = finalName(file);
-    return /^Unconfirmed \d+$/i.test(base) || /^Неподтвержденный \d+$/i.test(base) || /^Непідтверджений \d+$/i.test(base) ? '' : base;
+    // тимчасова назва Chrome до вибору імені: «Unconfirmed 123», «Не підтверджено 123»…
+    return /^(Unconfirmed|Не\s?подтвержд\S*|Не\s?підтвердж\S*)\s+\d+$/i.test(base) ? '' : base;
   }
 
   function snapshot() {
     return [...active.values()].filter(d => d.visible).map(d => ({
-      id: d.id, name: d.name, size: d.size, speed: d.speed, browser: d.browser, startedAt: d.startedAt
+      id: d.id, name: d.name, size: d.size, speed: d.speed, browser: d.browser, startedAt: d.startedAt, path: d.full
     }));
   }
 
@@ -74,6 +75,15 @@ function create({ getFolders, onUpdate, onDone, log }) {
         // Chrome: «Unconfirmed 123.crdownload» → «ім'я.crdownload» — переносимо стан на нову частину
         const heir = appeared.find(([f, s]) => path.dirname(f) === path.dirname(full) && s.size >= d.size);
         if (heir) { heir[2] = d; continue; }
+        // невеликий файл Chrome одразу перейменовує з тимчасової назви на справжню
+        if (d.visible && !d.name) {
+          const done = await recentFile(path.dirname(full), d.size, now);
+          if (done) {
+            changed = true;
+            onDone({ id: d.id, name: path.basename(done.path), path: done.path, size: done.size, browser: d.browser, ms: now - d.startedAt });
+            continue;
+          }
+        }
         if (d.visible) { changed = true; log && log('завантаження скасовано або перенесено:', d.name || full); }
       }
 
@@ -115,6 +125,22 @@ function create({ getFolders, onUpdate, onDone, log }) {
       log && log('завантаження: помилка стеження', e.message);
       schedule(3000);
     } finally { busy = false; }
+  }
+
+  // свіжий (до 10 с) звичайний файл у папці, не менший за вже скачане
+  async function recentFile(dir, minSize, now) {
+    let names;
+    try { names = await fs.promises.readdir(dir); } catch { return null; }
+    let best = null;
+    for (const n of names) {
+      if (PARTIAL_RE.test(n) || /\.tmp$/i.test(n)) continue;
+      const full = path.join(dir, n);
+      let st;
+      try { st = await fs.promises.stat(full); } catch { continue; }
+      if (!st.isFile() || st.size < minSize || now - st.mtimeMs > 10000) continue;
+      if (!best || st.mtimeMs > best.mtime) best = { path: full, size: st.size, mtime: st.mtimeMs };
+    }
+    return best;
   }
 
   function schedule(ms) { clearTimeout(timer); timer = setTimeout(tick, ms); }
