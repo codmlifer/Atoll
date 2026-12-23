@@ -123,4 +123,4 @@ npm run dist:nowine  # то же на Linux/macOS без Wine
 
 ## Лицензия
 
-MIT © 2026 Володя
+MIT © 2026 Codmlifer

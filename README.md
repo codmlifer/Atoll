@@ -102,7 +102,7 @@ npm run dist:nowine  # те саме на Linux/macOS без Wine
 | `main.js` | головний процес: вікна, трей, налаштування, сповіщення, оновлення |
 | `services/calendar-service.js` | підписки iCal, нагадування, сповіщення про події |
 | `services/widgets.js` | текст пісні, скріншоти, мікрофон/камера, Bluetooth, табло гучності, курси НБУ |
-| `services/native-bridge.js` | процес PowerShell, через який іде зв'язок із Windows |
+| `services/native-bridge.js` | запускає міст до Windows; якщо `AtollBridge.exe` не працює, переходить на PowerShell |
 | `services/air-alert.js` | повітряна тривога (alerts.in.ua) |
 | `server/alerts/` | сервер-посередник для тривог (Cloudflare Worker), у програму не входить |
 | `services/clipboard-history.js` | історія буфера обміну |
@@ -110,7 +110,9 @@ npm run dist:nowine  # те саме на Linux/macOS без Wine
 | `updater.js` | оновлення з GitHub Releases |
 | `calendar.js` | розбір календарів iCal і повторюваних подій |
 | `downloads.js` | стеження за завантаженнями браузерів |
-| `native/bridge.ps1` | міст до Windows: медіа, гучність, мова, Caps Lock, сповіщення |
+| `native/AtollBridge.cs` | міст до Windows: медіа, гучність, мова, Caps Lock, сповіщення, Bluetooth. `AtollBridge.exe` збирається сам під час `npm start` і збірки інсталятора |
+| `native/WinAudio.cs`, `native/WinSys.cs` | спільний код обох мостів: гучність, буфер обміну, мікрофон/камера, яскравість |
+| `native/bridge.ps1` | запасний міст на PowerShell з тими самими командами |
 | `native/icons.ps1` | справжні значки програм |
 | `src/` | інтерфейс острівця й налаштувань, теми, переклади |
 | `build/` | скрипти збірки й опису релізів |
@@ -123,4 +125,4 @@ npm run dist:nowine  # те саме на Linux/macOS без Wine
 
 ## Ліцензія
 
-MIT © 2026 Володя
+MIT © 2026 Codmlifer

@@ -469,7 +469,7 @@ function renderLibs(info) {
     { n: 'electron-builder', v: null, d: T('Збірка інсталятора Windows (NSIS)'), l: 'MIT', u: 'https://github.com/electron-userland/electron-builder' },
     { n: 'OCHA COD-AB', v: null, d: T('Межі на карті тривог, спрощено · Картографія через OCHA'), l: 'CC BY-IGO', u: 'https://data.humdata.org/dataset/cod-ab-ukr' },
     { n: 'Open-Meteo', v: null, d: T('Погода й пошук міст · Weather data by Open-Meteo.com'), l: 'CC BY 4.0', u: 'https://open-meteo.com/' },
-    { n: 'Windows Runtime', v: null, d: T('Керування медіа (SMTC) і читання сповіщень (UserNotificationListener) через PowerShell'), l: 'Windows', u: null },
+    { n: 'Windows Runtime', v: null, d: T('Керування медіа (SMTC) і читання сповіщень (UserNotificationListener)'), l: 'Windows', u: null },
     { n: 'Segoe UI · Segoe UI Emoji', v: null, d: T('Системні шрифти й емодзі Windows'), l: 'Windows', u: null }
   ];
   const box = $('#libs');
@@ -1146,6 +1146,8 @@ $('#updUnpin').addEventListener('click', async () => {
   b.disabled = false;
 });
 $('#eqReactive').addEventListener('change', e => myland.setSettings({ eqReactive: e.target.checked }));
+// мініатюри еквалайзера рухаються, лише поки їх видно
+new IntersectionObserver(es => $('#eqStyle').classList.toggle('seen', es[es.length - 1].isIntersecting)).observe($('#eqStyle'));
 document.querySelectorAll('#eqStyle button').forEach(b =>
   b.addEventListener('click', async () => render(await myland.setSettings({ eqStyle: b.dataset.v }))));
 

@@ -40,6 +40,16 @@ function currentSize(mode) {
   return { w: compactW, h: 38 };
 }
 
+// поки острівець згорнутий, годинник і смужка пісні не оновлюються — наздоганяємо без анімації
+function showExpanded() {
+  const fill = $('.fill');
+  fill.style.transition = 'none';
+  tickClock();
+  tickProgress();
+  void fill.offsetWidth;
+  fill.style.transition = '';
+}
+
 function isRinging() {
   return !!(typeof call !== 'undefined' && call && call.status === 'ringing' && call.direction === 'in');
 }
@@ -48,8 +58,10 @@ function setMode() {
   if (flushAlarm()) return;       // відкладена тривога: showToast сам викличе setMode
   const ringing = isRinging();
   const mode = ringing ? 'call' : hovered ? 'expanded' : (toast ? 'toast' : 'compact');
+  const wasExpanded = island.classList.contains('expanded');
   island.classList.remove('compact', 'toast', 'expanded', 'call');
   island.classList.add(mode);
+  if (mode === 'expanded' && !wasExpanded) showExpanded();
   compactW = measureCompact();
   island.style.setProperty('--cw', compactW + 'px');
   island.classList.toggle('tab-notifs', tab === 'notifs');
@@ -207,16 +219,25 @@ $('#nClear').addEventListener('click', e => {
 
 // ───────── Годинник ─────────
 const dateFmt = new Intl.DateTimeFormat(I18N.locale(), { weekday: 'long', day: 'numeric', month: 'long' });
+const weekdayFmt = new Intl.DateTimeFormat(I18N.locale(), { weekday: 'long' });
+// «Середа, 23 грудня»: разом із числом Intl дає українською знахідний відмінок («середу»), тож день беремо окремо
+function fullDate(d) {
+  const s = dateFmt.formatToParts(d).map(p => (p.type === 'weekday' ? weekdayFmt.format(d) : p.value)).join('');
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
 const pad = n => String(n).padStart(2, '0');
+
+// однаковий текст не переписуємо: кожен запис — зайве перемальовування вікна
+const setText = (el, v) => { if (el.textContent !== v) el.textContent = v; };
 
 function tickClock() {
   const d = new Date();
   const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  $('.c-time').textContent = hm;
+  setText($('.c-time'), hm);
+  if (!island.classList.contains('expanded')) return;   // решту видно лише в розгорнутому
   $('.e-time').firstChild.nodeValue = hm;
   $('.e-sec').textContent = ':' + pad(d.getSeconds());
-  const ds = dateFmt.format(d);
-  $('.e-date').textContent = ds.charAt(0).toUpperCase() + ds.slice(1);
+  setText($('.e-date'), fullDate(d));
 }
 tickClock();
 setInterval(tickClock, 1000);
@@ -307,7 +328,7 @@ function tickProgress() {
   const wrap = $('.e-progress');
   const has = media.ok && media.duration > 0;
   wrap.classList.toggle('hidden-bar', !has);
-  if (!has) return;
+  if (!has || !island.classList.contains('expanded')) return;   // приховану смужку не рухаємо
   // LastUpdatedTime деяких плеєрів недостовірний — тоді рахуємо від моменту отримання
   const now = Date.now();
   const base = (media.updated > 1e12 && Math.abs(now - media.updated) < 6 * 3600e3) ? media.updated : media.receivedAt;
@@ -374,6 +395,9 @@ let themeCfg = { theme: 'classic', accent: null, opacity: 100, musicStyle: 'full
 let currentTheme = THEMES[0];
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const beatMs = { eq: 1000, pulse: 1800 };   // темп під настрій музики
+// плавне 0 → 1 → 0 за один оберт фази
+const wave = x => { const p = x % 1, u = p < .5 ? p * 2 : 2 - p * 2; return u * u * (3 - 2 * u); };
 const setVar = (k, v) => island.style.setProperty(k, String(v));
 const hsl = (h, s, l, a = 1) =>
   `hsla(${Math.round(h)}, ${Math.round(s * 100)}%, ${Math.round(l * 100)}%, ${a})`;
@@ -538,8 +562,8 @@ function applyMusicStyle() {
 
   const mood = (mode === 'full' && hasMedia) ? detectMood() : null;
   island.classList.toggle('beat', !!mood);
-  setVar('--eq-speed', mood ? mood.eq : '1s');
-  setVar('--pulse', mood ? mood.pulse : '1.8s');
+  beatMs.eq = mood ? parseFloat(mood.eq) * 1000 : 1000;
+  beatMs.pulse = mood ? parseFloat(mood.pulse) * 1000 : 1800;
   setVar('--glow', mood ? mood.glow : 0);
 
   const chip = $('.mood-chip');
@@ -1199,11 +1223,10 @@ myland.on('state:prefs', p => {
 
 // ───────── Живий еквалайзер ─────────
 // Бере системний звук (WASAPI loopback через захоплення екрана Chromium, відео одразу вимикається),
-// рахує спектр Web Audio і рухає стовпчики. Звук нікуди не записується й не надсилається.
+// рахує спектр Web Audio; рухає стовпчики painter. Звук нікуди не записується й не надсилається.
 const eqViz = (() => {
-  let stream = null, ctx = null, analyser = null, data = null, raf = 0, starting = false;
-  let failed = 0, idleTimer = null, lastFrame = 0;
-  const bars = () => $$('.eq i');
+  let stream = null, ctx = null, analyser = null, data = null, starting = false;
+  let failed = 0, idleTimer = null;
   const levels = new Array(7).fill(0);
   const peaks = new Array(7).fill(0.25);
   const floors = new Array(7).fill(0);
@@ -1232,7 +1255,7 @@ const eqViz = (() => {
         myland.eqLog('звуковий потік обірвався — перепідключаюсь');
         stop(); setTimeout(sync, 500);
       }));
-      ctx = new AudioContext();
+      ctx = new AudioContext({ sinkId: { type: 'none' } });      // лише слухаємо: пристрій виводу не займаємо
       analyser = ctx.createAnalyser();
       analyser.fftSize = 2048;
       analyser.smoothingTimeConstant = 0.55;
@@ -1240,9 +1263,7 @@ const eqViz = (() => {
       analyser.maxDecibels = -20;
       ctx.createMediaStreamSource(stream).connect(analyser);   // до динаміків не під'єднуємо — без луни
       data = new Uint8Array(analyser.frequencyBinCount);
-      island.classList.add('eq-live');
       failed = 0;
-      loop();
     } catch (e) {
       failed++;
       myland.eqLog('не вдалося отримати звук: ' + (e && e.message || e) + (failed >= 3 ? ' — повертаюсь до анімації' : ''));
@@ -1251,26 +1272,18 @@ const eqViz = (() => {
   }
 
   function stop() {
-    cancelAnimationFrame(raf); raf = 0;
-    island.classList.remove('eq-live');
-    bars().forEach(b => b.style.removeProperty('--l'));
     if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
     if (ctx) { ctx.close().catch(() => {}); ctx = null; }
     analyser = null;
   }
 
-  function loop(ts) {
-    raf = requestAnimationFrame(loop);
-    if (ts && ts - lastFrame < 33) return;                     // ~30 кадрів/с досить
-    lastFrame = ts || 0;
-    if (!analyser) return;
-    // живий режим має бути ввімкнений, поки працює аналізатор (інакше CSS-анімація перекриває рівні)
-    if (!island.classList.contains('eq-live')) island.classList.add('eq-live');
+  // рівні смуг 0…1 для поточного стилю
+  function read() {
+    const style = prefs.eqStyle || 'bars';
+    if (!analyser) return fake(COUNT[style] || 4);
     if (ctx.state === 'suspended') ctx.resume().catch(() => {});
     analyser.getByteFrequencyData(data);
     const hz = ctx.sampleRate / analyser.fftSize;
-    const els = bars();
-    const style = prefs.eqStyle || 'bars';
     // «Пульс» — одна загальна гучність, тож рахуємо 4 смуги й беремо середнє
     const n = style === 'pulse' ? 4 : (COUNT[style] || 4);
     if (n !== bandN) {
@@ -1287,34 +1300,73 @@ const eqViz = (() => {
       const v = (sum / (i1 - i0 + 1) * 0.6 + mx * 0.4) / 255;
       // автопідсилення по кожній смузі: стовпчики ходять у межах недавнього діапазону гучності,
       // тож живі і на тихій, і на гучній музиці, і не «залипають» угорі
-      peaks[b] = Math.max(v, peaks[b] - 0.004, 0.15);
-      floors[b] = v < floors[b] ? v : floors[b] + (v - floors[b]) * 0.02;
+      peaks[b] = Math.max(v, peaks[b] - 0.005, 0.15);
+      floors[b] = v < floors[b] ? v : floors[b] + (v - floors[b]) * 0.025;
       const target = v < 0.03 ? 0 : Math.max(0, Math.min(1, (v - floors[b] * 0.85) / Math.max(0.08, peaks[b] - floors[b] * 0.85)));
-      levels[b] += (target - levels[b]) * (target > levels[b] ? 0.6 : 0.25);   // швидкий підйом, плавний спад
+      levels[b] += (target - levels[b]) * (target > levels[b] ? 0.7 : 0.3);   // швидкий підйом, плавний спад
     }
-    if (style === 'pulse') {
-      const avg = levels.slice(0, n).reduce((a, x) => a + x, 0) / n;
-      els.forEach((el, i) => el.style.setProperty('--l', i % 7 === 0 ? Math.pow(avg, 1.2).toFixed(3) : '0'));
-    } else {
-      els.forEach((el, i) => el.style.setProperty('--l', Math.pow(levels[(i % 7) % n], 1.3).toFixed(3)));
-    }
+    if (style === 'pulse') return [Math.pow(levels.slice(0, n).reduce((a, x) => a + x, 0) / n, 1.2)];
+    return levels.slice(0, n).map(x => Math.pow(x, 1.3));
   }
+  // без живого звуку стовпчики просто гойдаються в темпі настрою
+  const SHIFT = [0, .3, .6, .15, .45, .8, .25];
+  const fake = n => SHIFT.slice(0, n).map(s => .05 + .95 * wave(performance.now() / beatMs.eq + s));
 
   function sync() {
     clearTimeout(idleTimer);
-    if (wanted()) {
-      if (!stream) start();
-      else if (!raf) { island.classList.add('eq-live'); loop(); }   // знову грає після паузи
-    }
-    else if (stream) {
-      // пауза: стовпчики опускаємо, захоплення звуку відпускаємо через 10 с
-      cancelAnimationFrame(raf); raf = 0;
-      island.classList.remove('eq-live');
-      bars().forEach(b => b.style.removeProperty('--l'));
-      idleTimer = setTimeout(stop, prefs.eqReactive === false ? 0 : 10000);
-    }
+    if (wanted()) start();
+    // пауза: захоплення звуку відпускаємо через 10 с
+    else if (stream) idleTimer = setTimeout(stop, prefs.eqReactive === false ? 0 : 10000);
   }
-  return { sync, stop };
+  return { sync, stop, read };
+})();
+
+// ───────── Малювання стовпчиків, світіння й тривоги ─────────
+// Кожен кадр прозорого вікна дорогий (хоч би змінився один піксель), тому все, що рухається довго,
+// малюється тут разом, в одному кадрі, 24 рази на секунду,
+// лише видиме й лише коли змінилося. Коли нічого не рухається — таймер стоїть.
+const painter = (() => {
+  const FRAME = 42;   // мс
+  let timer = null, step = 0;
+  const has = c => island.classList.contains(c);
+  const chip = $('.c-alarm'), dot = $('.c-alarm i');
+  const last = new Map();
+  function put(el, prop, v) {
+    if (last.get(el) === v) return;
+    last.set(el, v);
+    if (v === null) el.style.removeProperty(prop); else el.style.setProperty(prop, v);
+  }
+  // що зараз видно
+  function scene() {
+    const playing = has('is-playing'), call = has('call'), yellow = has('alarm-yellow');
+    const eq = !playing || call ? '' : has('compact') ? '.v-compact' : has('toast') && toast === 'track' ? '.v-toast' : '';
+    const glow = call ? 0 : has('alarm') ? (yellow ? 0 : 2400) : playing && has('beat') ? beatMs.pulse : 0;
+    const blink = has('compact') && !chip.classList.contains('hidden') && !chip.classList.contains('yellow');
+    return { eq, glow, blink };
+  }
+  function draw() {
+    const s = scene(), now = performance.now();
+    if (s.eq) {
+      const lv = eqViz.read(), els = $$(s.eq + ' .eq i');
+      lv.forEach((x, i) => put(els[i], '--l', (Math.round(x * 44) / 44).toFixed(3)));   // чверть пікселя
+    }
+    if (s.glow) put(island, '--g', wave(now / s.glow).toFixed(2));
+    if (s.blink) put(dot, 'opacity', (1 - .75 * wave(now / 1200)).toFixed(1));
+  }
+  function sync() {
+    const s = scene();
+    const ms = s.eq || (s.glow && s.glow < 1200) ? FRAME : s.glow || s.blink ? 80 : 0;
+    if (!s.glow) put(island, '--g', null);
+    if (!s.blink) put(dot, 'opacity', null);
+    if (ms === step) return;
+    clearInterval(timer);
+    step = ms;
+    timer = ms ? setInterval(draw, ms) : null;
+  }
+  const watch = new MutationObserver(sync);
+  watch.observe(island, { attributes: true, attributeFilter: ['class', 'data-toast'] });
+  watch.observe(chip, { attributes: true, attributeFilter: ['class'] });
+  return { sync };
 })();
 
 
@@ -1593,7 +1645,6 @@ let cal = { items: [], settings: { leadMin: 10, compactNext: true, compactWindow
 let remFormOpen = false;
 let remPick = 15;                     // вибраний час: хвилини, 'tomorrow' або 'custom'
 const hmFmt = new Intl.DateTimeFormat(I18N.locale(), { hour: '2-digit', minute: '2-digit' });
-const wdFmt = new Intl.DateTimeFormat(I18N.locale(), { weekday: 'long', day: 'numeric', month: 'long' });
 const monFmt = new Intl.DateTimeFormat(I18N.locale(), { month: 'short' });
 
 function calDayLabel(ms) {
@@ -1601,8 +1652,7 @@ function calDayLabel(ms) {
   const tm = new Date(now); tm.setDate(now.getDate() + 1);
   if (d.toDateString() === now.toDateString()) return t('Сьогодні');
   if (d.toDateString() === tm.toDateString()) return t('Завтра');
-  const s = wdFmt.format(d);
-  return s.charAt(0).toUpperCase() + s.slice(1);
+  return fullDate(d);
 }
 function calWhen(o) {
   if (o.allDay) return t('Весь день');

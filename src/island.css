@@ -33,8 +33,6 @@ html, body {
   --border: rgba(255, 255, 255, .05);
   --accent: #4ade80;
   --opacity: 1;
-  --eq-speed: 1s;
-  --pulse: 1.8s;
   --glow: 0;
 
   position: absolute;
@@ -77,14 +75,21 @@ html, body {
 }
 .island.styled .music-layer { opacity: calc(var(--opacity) * .95); }
 
-/* Пульсація світіння в ритм (режим «Кольори + ритм») */
-.island.beat.is-playing { animation: glow var(--pulse) ease-in-out infinite; }
-@keyframes glow {
-  0%, 100% { box-shadow: 0 6px 22px rgba(0,0,0,.35), 0 0 4px 0 transparent; }
-  50%      { box-shadow: 0 6px 22px rgba(0,0,0,.35), 0 0 calc(26px * var(--glow)) calc(2px * var(--glow)) var(--glow-c); }
+/* Пульсація світіння в ритм (режим «Кольори + ритм»). Силу --g (0…1) задає painter в island.js:
+   CSS-анімація тіні перемальовувала б вікно 60 разів на секунду */
+@property --g { syntax: '<number>'; inherits: false; initial-value: 0; }
+.island.beat.is-playing {
+  box-shadow: 0 6px 22px rgba(0,0,0,.35),
+    0 0 calc(4px + (26px * var(--glow) - 4px) * var(--g)) calc(2px * var(--glow) * var(--g))
+    color-mix(in srgb, var(--glow-c) calc(100% * var(--g)), transparent);
 }
 .island.neon:not(.beat) { box-shadow: 0 6px 22px rgba(0,0,0,.35), 0 0 16px 0 var(--glow-c); }
 .island.neon .bg-layer { box-shadow: inset 0 0 0 1px var(--border), inset 0 0 18px -6px var(--accent); }
+
+/* Нескінченні анімації прихованих виглядів змушували б вікно малюватися без зупинки */
+.island:not(.compact) .v-compact *, .island:not(.toast) .v-toast *,
+.island:not(.expanded) .v-expanded *, .island:not(.call) .v-call *,
+.island:not(.call) .v-call *::before { animation-play-state: paused !important; }
 
 /* Шари вмісту — фіксована ширина, відцентровані, тому не «пливуть» при анімації */
 .view {
@@ -132,21 +137,12 @@ html, body {
   100% { background: var(--faint);  color: var(--fg); transform: scale(1); }
 }
 
-/* Еквалайзер. Рівень кожного стовпчика — змінна --l (0…1): її задає аналізатор звуку,
-   а без нього — анімація. Стиль вибирається атрибутом data-eq на острівці. */
+/* Еквалайзер. Рівень кожного стовпчика — змінна --l (0…1): її задає painter
+   в island.js за звуком, а без нього — за таймером. Стиль вибирається атрибутом data-eq на острівці. */
 @property --l { syntax: '<number>'; inherits: false; initial-value: 0; }
 .eq { display: flex; align-items: flex-end; gap: 2px; height: 14px; width: auto; }
 .eq i { display: none; flex: none; width: 3px; border-radius: 2px; background: var(--accent);
         --l: 0; height: calc(3px + 11px * var(--l)); }
-.island.is-playing:not(.eq-live) .eq i { animation: eqv var(--eq-speed) ease-in-out infinite; }
-.island.is-playing:not(.eq-live) .eq i:nth-child(2) { animation-delay: calc(var(--eq-speed) * -.3); }
-.island.is-playing:not(.eq-live) .eq i:nth-child(3) { animation-delay: calc(var(--eq-speed) * -.6); }
-.island.is-playing:not(.eq-live) .eq i:nth-child(4) { animation-delay: calc(var(--eq-speed) * -.15); }
-.island.is-playing:not(.eq-live) .eq i:nth-child(5) { animation-delay: calc(var(--eq-speed) * -.45); }
-.island.is-playing:not(.eq-live) .eq i:nth-child(6) { animation-delay: calc(var(--eq-speed) * -.8); }
-.island.is-playing:not(.eq-live) .eq i:nth-child(7) { animation-delay: calc(var(--eq-speed) * -.25); }
-@keyframes eqv { 0%, 100% { --l: 0.05; } 50% { --l: 1; } }
-.island.eq-live .eq i { transition: --l 50ms linear; }
 
 /* Стовпчики (класика) — 4 */
 .island[data-eq="bars"] .eq i:nth-child(-n+4) { display: block; }
@@ -973,21 +969,19 @@ svg.i-vol .mx { display: none; }
 
 /* ───────── Повітряна тривога ───────── */
 /* червоне світіння — поверх «пульсу» музики й неону, але не перебиває дзвінок */
-.island.alarm:not(.call) { animation: alarmglow 2.4s ease-in-out infinite; }
-.island.alarm.alarm-partial:not(.call) { animation-name: alarmglow-soft; }
-@keyframes alarmglow {
-  0%, 100% { box-shadow: 0 6px 22px rgba(0,0,0,.35), 0 0 6px 1px rgba(239,68,68,.35); }
-  50%      { box-shadow: 0 6px 22px rgba(0,0,0,.35), 0 0 22px 4px rgba(239,68,68,.8); }
+.island.alarm:not(.call) {
+  box-shadow: 0 6px 22px rgba(0,0,0,.35),
+    0 0 calc(6px + 16px * var(--g)) calc(1px + 3px * var(--g)) rgba(239,68,68,calc(.35 + .45 * var(--g)));
 }
-@keyframes alarmglow-soft {
-  0%, 100% { box-shadow: 0 6px 22px rgba(0,0,0,.35), 0 0 4px 0 rgba(239,68,68,.2); }
-  50%      { box-shadow: 0 6px 22px rgba(0,0,0,.35), 0 0 16px 2px rgba(239,68,68,.5); }
+.island.alarm.alarm-partial:not(.call) {
+  box-shadow: 0 6px 22px rgba(0,0,0,.35),
+    0 0 calc(4px + 12px * var(--g)) calc(2px * var(--g)) rgba(239,68,68,calc(.2 + .3 * var(--g)));
 }
 .island.alarm .bg-layer { box-shadow: inset 0 0 0 1.5px rgba(239,68,68,.55); }
 .island.alarm.alarm-partial .bg-layer { box-shadow: inset 0 0 0 1px rgba(239,68,68,.35); }
 
 /* жовтий рівень (попередня загроза) — спокійне бурштинове світіння без пульсації */
-.island.alarm.alarm-yellow:not(.call) { animation: none; box-shadow: 0 6px 22px rgba(0,0,0,.35), 0 0 12px 1px rgba(217,154,28,.45); }
+.island.alarm.alarm-yellow:not(.call) { box-shadow: 0 6px 22px rgba(0,0,0,.35), 0 0 12px 1px rgba(217,154,28,.45); }
 .island.alarm.alarm-yellow .bg-layer { box-shadow: inset 0 0 0 1px rgba(217,154,28,.5); }
 
 .c-alarm {
@@ -996,8 +990,7 @@ svg.i-vol .mx { display: none; }
   font-size: 11px; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums;
 }
 .c-alarm.partial { background: color-mix(in srgb, #ef4444 18%, transparent); }
-.c-alarm i { width: 7px; height: 7px; border-radius: 50%; background: #ef4444; box-shadow: 0 0 8px #ef4444; flex: none;
-  animation: blink 1.2s ease-in-out infinite; }
+.c-alarm i { width: 7px; height: 7px; border-radius: 50%; background: #ef4444; box-shadow: 0 0 8px #ef4444; flex: none; }   /* блимає через painter */
 .c-alarm-t { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
 .c-alarm.yellow { background: rgba(217,154,28,.28); color: #fde68a; }
 .c-alarm.yellow i, .e-alarm.yellow i { background: #d99a1c; box-shadow: none; animation: none; }

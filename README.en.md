@@ -123,4 +123,4 @@ How to publish new versions: **[RELEASING.md](RELEASING.md)** (in Ukrainian). Ch
 
 ## License
 
-MIT © 2026 Volodya
+MIT © 2026 Codmlifer

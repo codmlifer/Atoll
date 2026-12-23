@@ -7,6 +7,7 @@
   "author": "Володя",
   "license": "MIT",
   "scripts": {
+    "prestart": "node build/build-native.js",
     "start": "electron .",
     "dist": "electron-builder --win",
     "dist:nowine": "node build/build-no-wine.js",
@@ -84,6 +85,7 @@
         "releaseType": "release"
       }
     ],
+    "beforePack": "build/build-native.js",
     "afterPack": "build/afterPack.js",
     "releaseInfo": {
       "releaseNotesFile": "build/release-notes.md"

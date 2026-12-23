@@ -101,7 +101,7 @@
 ["Оновлення через GitHub Releases","Обновления через GitHub Releases","Updates via GitHub Releases"],
 ["Збірка інсталятора Windows (NSIS)","Сборка установщика Windows (NSIS)","Windows installer build (NSIS)"],
 ["Погода й пошук міст · Weather data by Open-Meteo.com","Погода и поиск городов · Weather data by Open-Meteo.com","Weather and city search · Weather data by Open-Meteo.com"],
-["Керування медіа (SMTC) і читання сповіщень (UserNotificationListener) через PowerShell","Управление медиа (SMTC) и чтение уведомлений (UserNotificationListener) через PowerShell","Media control (SMTC) and notification reading (UserNotificationListener) via PowerShell"],
+["Керування медіа (SMTC) і читання сповіщень (UserNotificationListener)","Управление медиа (SMTC) и чтение уведомлений (UserNotificationListener)","Media control (SMTC) and notification reading (UserNotificationListener)"],
 ["Системні шрифти й емодзі Windows","Системные шрифты и эмодзи Windows","Windows system fonts and emoji"],
 ["Сайт","Сайт","Website"],
 ["Версія {v} · Electron {e} · {os}","Версия {v} · Electron {e} · {os}","Version {v} · Electron {e} · {os}"],

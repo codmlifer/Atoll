@@ -2,6 +2,7 @@ node_modules/
 dist/
 debug.log
 *.log
+native/AtollBridge.exe
 build/release-notes.md
 for_developer.txt
 # сервер тривог: ключ API і кеш wrangler

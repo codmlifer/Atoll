@@ -9,7 +9,7 @@ const I18N = require('./src/i18n.js');
 const t = I18N.t;
 const tgApi = require('./tg.js');
 const updater = require('./updater.js');
-const { NativeBridge, nativeScriptPath } = require('./services/native-bridge.js');
+const { NativeBridge, nativeScriptPath, restartNative } = require('./services/native-bridge.js');
 const CalendarService = require('./services/calendar-service.js');
 const Widgets = require('./services/widgets.js');
 const AirAlert = require('./services/air-alert.js');
@@ -452,7 +452,7 @@ function buildTrayMenu() {
     up.status === 'downloaded'
       ? { label: t('Встановити оновлення {v} і перезапустити', { v: up.version }), click: () => updater.install() }
       : { label: t('Перевірити оновлення'), enabled: !['dev', 'not-configured', 'unavailable'].includes(up.status), click: () => updater.check() },
-    { label: t('Перезапустити острівець'), click: () => { recreateIsland('tray'); native.restart(); notifBridge.restart(); widgets.restartBridge(); } },
+    { label: t('Перезапустити острівець'), click: () => { recreateIsland('tray'); restartBridges(); } },
     { label: t('Відкрити журнал'), click: openLog },
     { type: 'separator' },
     { label: t('Перезапустити'), click: () => { app.relaunch(); app.exit(0); } },
@@ -552,7 +552,10 @@ function updateSettings(patch) {
   if ('city' in clean || 'weatherEnabled' in clean) scheduleWeather(0);
   if (['theme', 'accent', 'opacity', 'musicStyle'].some(k => k in clean)) sendTheme();
   if ('volTarget' in clean || 'capsIndicator' in clean || 'eqReactive' in clean || 'eqStyle' in clean) sendPrefs();
-  if ('notifications' in clean) broadcastNotifs();
+  if ('notifications' in clean) {
+    if (settings.notifications.enabled !== notifsOn) syncNotifBridge();
+    broadcastNotifs();
+  }
   if ('calendar' in clean) calService.onSettingsChanged(prevCal, clean.calendar);
   if ('downloads' in clean) dlWatcher.restart();
   widgets.after(clean);
@@ -583,9 +586,9 @@ function applyLanguage() {
 let langTimer = null, notifTimer = null, cursorTimer = null, mediaTimer = null, tgTimer = null;
 function restartPollers() {
   if (!IS_WIN) return;
-  clearInterval(langTimer); clearInterval(notifTimer);
+  clearInterval(langTimer);
   langTimer = setInterval(pollLang, settings.tuning.langPoll);
-  notifTimer = setInterval(pollNotifs, settings.tuning.notifPoll);
+  syncNotifBridge();
 }
 
 function sendTuning() {
@@ -603,11 +606,33 @@ function applyTuning(changed) {
   sendTuning();
 }
 
-// ───────────────────────── Нативний міст (PowerShell) — services/native-bridge.js ─────────────────────────
+// ───────────────────────── Нативний міст (AtollBridge.exe або PowerShell) — services/native-bridge.js ─────────────────────────
 const native = new NativeBridge(nativeScriptPath(), 'main', log);
-// Окремий процес лише для сповіщень: не чекає в черзі за мовою, музикою й обкладинками
+// Окрема черга лише для сповіщень: не чекає за мовою, музикою й обкладинками
 const notifBridge = new NativeBridge(nativeScriptPath(), 'notif', log);
 let notifFailures = 0;
+let notifsOn = null;
+let notifsSkipBefore = 0;   // сповіщення, що надійшли, поки їх було вимкнено, лишаємо Windows
+
+// Повністю новий зв'язок із Windows (після сну або вручну)
+function restartBridges() {
+  restartNative(log);   // спільна програма; у запасному режимі нічого не робить
+  native.restart();
+  notifBridge.restart();
+  widgets.restartBridge();
+}
+
+// Вимкнені сповіщення не опитуємо; у запасному режимі це ще й мінус один процес PowerShell
+function syncNotifBridge() {
+  if (!IS_WIN) return;
+  clearInterval(notifTimer);
+  const on = settings.notifications.enabled;
+  if (on && notifsOn === false) notifsSkipBefore = Date.now();
+  notifsOn = on;
+  if (!on) { notifBridge.stop(); return; }
+  notifBridge.start();
+  notifTimer = setInterval(pollNotifs, settings.tuning.notifPoll);
+}
 
 // ───────────────────────── Стан: мова, медіа, погода ─────────────────────────
 const busy = { lang: false, media: false, notifs: false };
@@ -967,6 +992,7 @@ async function pollNotifs() {
     const key = `${appKey}|${it.id}|${it.time}`;
     if (seenKeys.has(key)) continue;
     seenKeys.add(key);
+    if (it.time && it.time < notifsSkipBefore) continue;
 
     if (!ns.enabled || ns.mutedApps.includes(appKey)) continue;   // залишаємо Windows
 
@@ -1061,7 +1087,10 @@ ipcMain.on('notif:mute', (_e, appKey) => {
   updateSettings({ notifications: { mutedApps: muted } });
 });
 ipcMain.handle('notif:check-access', async () => {
+  // черга сповіщень вимкненої функції спить — будимо її лише на час перевірки
+  notifBridge.start();
   const r = await notifBridge.request('naccess');
+  if (!settings.notifications.enabled) notifBridge.stop();
   if (r && r.access) notifAccess = r.access;
   broadcastNotifs();
   return notifAccess;
@@ -1857,9 +1886,7 @@ function recoverAfterWake(reason) {
   wakeTimer = setTimeout(() => {
     log('відновлення після', reason);
     recreateIsland('wake: ' + reason);   // нове вікно замість «латання» старого
-    native.restart();                    // свіжий зв'язок із медіа-сесіями Windows
-    notifBridge.restart();
-    widgets.restartBridge();
+    restartBridges();                    // свіжий зв'язок із медіа-сесіями Windows
     tgApi.ensureConnected();
     // монітори після сну «прокидаються» з запізненням — ще раз ставимо острівець на місце
     setTimeout(() => { placeIsland(); applyOnTop(); setClickThrough(!mouseInside); }, 4000);
@@ -1939,7 +1966,6 @@ app.whenReady().then(() => {
   powerMonitor.on('unlock-screen', () => recoverAfterWake('unlock-screen'));
   if (IS_WIN) {
     native.start();
-    notifBridge.start();
     restartPollers();
     mediaTimer = setInterval(pollMedia, 1500);
     setTimeout(pollTelegram, 3000);
