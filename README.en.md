@@ -58,14 +58,16 @@
 Turn on *Settings → Privacy & security → Notifications → access for desktop apps*. To stop Windows showing its own banners, enable **Do not disturb** (Win+N) — the island will still show everything.
 
 ### Air raid alerts
-Settings → **Alert**: get a free personal token at [alerts.in.ua/api-request](https://alerts.in.ua/api-request) (it arrives by email), paste it and choose your region. Atoll is not a replacement for official warnings: data may be delayed.
+Settings → **Alert**: choose your region — nothing else to set up. You can also narrow it to your district, add up to five more places (your parents' region, say) and choose how to handle the yellow level, a preliminary threat. Atoll is not a replacement for official warnings: data may be delayed.
+
+The map button in the expanded island shows every region, district and community under alert; the older the alert, the darker the colour. You can pick your region there too. Borders: Kartographia via [OCHA](https://data.humdata.org/dataset/cod-ab-ukr), CC BY-IGO, simplified.
 
 ### Telegram
 Settings → **Telegram** has a step-by-step guide: create an API ID and API hash at [my.telegram.org](https://my.telegram.org), paste them and sign in with your phone number. The island appears in Telegram → Devices as **Atoll**; you can end the session at any time.
 
 ## Privacy
 
-**What stays on your computer.** Everything lives in `%APPDATA%\MyLand`: settings, notification history, and caches of icons, calendars, lyrics and exchange rates. The Telegram session, API keys, the alerts token and the clipboard history (if you turned it on) are stored **encrypted** (Windows DPAPI) and tied to your Windows account.
+**What stays on your computer.** Everything lives in `%APPDATA%\MyLand`: settings, notification history, and caches of icons, calendars, lyrics and exchange rates. The Telegram session, API keys and the clipboard history (if you turned it on) are stored **encrypted** (Windows DPAPI) and tied to your Windows account.
 
 **Where Atoll connects.** Nowhere else:
 
@@ -75,7 +77,7 @@ Settings → **Telegram** has a step-by-step guide: create an API ID and API has
 | iTunes Search (Apple) | track title and artist | when the player doesn't provide cover art | Appearance → “Look up cover art online” |
 | [LRCLIB](https://lrclib.net) | track title, artist, album and duration | when the track changes | Widgets → “Find song lyrics” |
 | [NBU](https://bank.gov.ua) | only a request for official rates | hourly | Widgets → “Exchange rates” |
-| [alerts.in.ua](https://alerts.in.ua) | your token; the region is not sent — Atoll filters it itself | every 20 s | off by default; Alert → “Watch for alerts” |
+| Atoll alert server (Cloudflare), data from [alerts.in.ua](https://alerts.in.ua) | only the request; like any website, it sees your IP address; the region is not sent — Atoll filters it itself | a constant connection while watching is on | off by default; Alert → “Watch for alerts” |
 | your calendars (Google, Outlook, iCloud) | a request to your iCal link | every 15 min | Calendar → remove the subscription |
 | GitHub | a request for the list of versions | at startup | — |
 | Telegram servers | like any Telegram client | if you connected Telegram directly | Telegram → “Sign out of Telegram” |
@@ -102,6 +104,7 @@ npm run dist:nowine  # the same on Linux/macOS without Wine
 | `services/widgets.js` | lyrics, screenshots, mic/camera, Bluetooth, volume OSD, NBU exchange rates |
 | `services/native-bridge.js` | PowerShell process that talks to Windows |
 | `services/air-alert.js` | air raid alerts (alerts.in.ua) |
+| `server/alerts/` | proxy server for alerts (Cloudflare Worker), not part of the app |
 | `services/clipboard-history.js` | clipboard history |
 | `tg.js` | direct Telegram connection (GramJS) |
 | `updater.js` | updates from GitHub Releases |

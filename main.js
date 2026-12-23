@@ -59,10 +59,12 @@ const DEFAULTS = {
   bluetooth: { enabled: true, toast: true, lowAt: 15 },     // підключення пристроїв і низький заряд
   osd: { volume: true, brightness: true, hideNative: false }, // своє табло гучності/яскравості
   fx: { enabled: true, base: 'UAH', list: ['USD', 'EUR', 'PLN'], compact: 'USD' }, // курси НБУ
-  alert: { enabled: false, region: '', partial: true, sound: true, glow: true }, // повітряна тривога (alerts.in.ua)
+  // повітряна тривога: raion '' — уся область; yellow: soft | same | off; extra — додаткові місця { region, raion, sound }
+  alert: { enabled: false, region: '', raion: '', partial: true, yellow: 'soft', extra: [], sound: true, glow: true },
   clipboard: { enabled: false, persist: false },          // історія буфера обміну
   weatherEnabled: true,     // false — погоду не запитуємо (координати міста не йдуть в Open-Meteo)
   uiLang: 'uk',             // uk | ru | en
+  onboarded: false,         // майстер першого запуску вже показано
   tuning: {                 // тонкі налаштування
     hoverDelay: 80,         // мс до розгортання при наведенні
     collapseDelay: 350,     // мс до згортання
@@ -105,7 +107,7 @@ function loadSettings() {
   try {
     const saved = JSON.parse(fs.readFileSync(settingsFile(), 'utf8'));
     settings = {
-      ...DEFAULTS, ...saved,
+      ...DEFAULTS, onboarded: true, ...saved,        // налаштування вже були — не новачок
       notifications: { ...DEFAULTS.notifications, ...(saved.notifications || {}) },
       tuning: { ...DEFAULTS.tuning, ...(saved.tuning || {}) },
       calendar: { ...DEFAULTS.calendar, ...(saved.calendar || {}) },
@@ -120,7 +122,8 @@ function loadSettings() {
       clipboard: { ...DEFAULTS.clipboard, ...(saved.clipboard || {}) }
     };
   } catch {
-    settings = { ...DEFAULTS };
+    // файл є, але пошкоджений — це теж не перший запуск
+    settings = { ...DEFAULTS, onboarded: fs.existsSync(settingsFile()) };
   }
 }
 function saveSettings() {
@@ -193,12 +196,23 @@ function targetDisplay() {
 
 // ───────────────────────── Лог ─────────────────────────
 const logFile = () => path.join(app.getPath('userData'), 'myland.log');
+const LOG_MAX = 1024 * 1024;
+let logLines = 0;
 function log(...a) {
+  if (++logLines % 500 === 0) trimLog();        // Atoll працює тижнями — стежимо за розміром і між запусками
   console.log('[myland]', ...a);
   try { fs.appendFileSync(logFile(), `${new Date().toISOString()} ${a.join(' ')}\n`); } catch {}
 }
+// завеликий журнал стає myland.old.log, а не зникає: сліди збою лишаються
 function trimLog() {
-  try { if (fs.statSync(logFile()).size > 1024 * 1024) fs.writeFileSync(logFile(), ''); } catch {}
+  try { if (fs.statSync(logFile()).size > LOG_MAX) fs.renameSync(logFile(), logFile().replace(/\.log$/, '.old.log')); } catch {}
+}
+
+const showLog = () => require('electron').shell.showItemInFolder(logFile());
+// openPath повертає текст помилки, зокрема коли для .log не вибрано програму, — тоді показуємо файл у папці
+async function openLog() {
+  const err = await require('electron').shell.openPath(logFile());
+  if (err) { log('журнал: не вдалося відкрити —', err); showLog(); }
 }
 
 // ───────────────────────── Вікно острівця ─────────────────────────
@@ -363,6 +377,12 @@ function openSettings(section) {
   settingsWin.on('closed', () => { settingsWin = null; });
 }
 
+// перший запуск: мова, місто, область для тривог. Закрили вікно — більше не нав'язуємось
+function openWelcome() {
+  openSettings('welcome');
+  settingsWin.once('closed', () => { if (!settings.onboarded) updateSettings({ onboarded: true }); });
+}
+
 function identifyDisplays() {
   displayList().forEach(d => {
     const size = 220;
@@ -433,7 +453,7 @@ function buildTrayMenu() {
       ? { label: t('Встановити оновлення {v} і перезапустити', { v: up.version }), click: () => updater.install() }
       : { label: t('Перевірити оновлення'), enabled: !['dev', 'not-configured', 'unavailable'].includes(up.status), click: () => updater.check() },
     { label: t('Перезапустити острівець'), click: () => { recreateIsland('tray'); native.restart(); notifBridge.restart(); widgets.restartBridge(); } },
-    { label: t('Відкрити лог'), click: () => require('electron').shell.openPath(logFile()) },
+    { label: t('Відкрити журнал'), click: openLog },
     { type: 'separator' },
     { label: t('Перезапустити'), click: () => { app.relaunch(); app.exit(0); } },
     { label: t('Вийти'), click: () => app.quit() }
@@ -457,7 +477,7 @@ function updateSettings(patch) {
   const allowed = ['displayId', 'alwaysOnTop', 'offsetY', 'autoStart', 'city',
     'theme', 'accent', 'opacity', 'musicStyle', 'notifications', 'uiLang', 'tuning', 'coverOnline',
     'volTarget', 'capsIndicator', 'calendar', 'downloads', 'eqReactive', 'eqStyle',
-    'lyrics', 'shots', 'privacy', 'bluetooth', 'osd', 'fx', 'alert', 'clipboard', 'weatherEnabled'];
+    'lyrics', 'shots', 'privacy', 'bluetooth', 'osd', 'fx', 'alert', 'clipboard', 'weatherEnabled', 'onboarded'];
   const clean = {};
   const prevCal = settings.calendar;
   const prevAlert = settings.alert;
@@ -504,6 +524,7 @@ function updateSettings(patch) {
   airAlert.clean(clean);
   clipHistory.clean(clean);
   if ('weatherEnabled' in clean) clean.weatherEnabled = !!clean.weatherEnabled;
+  if ('onboarded' in clean) clean.onboarded = !!clean.onboarded;
   if ('downloads' in clean) {
     const d = { ...settings.downloads, ...(clean.downloads || {}) };
     d.enabled = !!d.enabled;
@@ -1599,9 +1620,10 @@ ipcMain.handle('eq:source', async () => {
 });
 ipcMain.on('eq:log', (_e, m) => log('еквалайзер:', String(m).slice(0, 300)));
 ipcMain.on('app:open-data', () => require('electron').shell.openPath(app.getPath('userData')));
-ipcMain.on('app:open-log', () => require('electron').shell.openPath(logFile()));
+ipcMain.on('app:open-log', openLog);
+ipcMain.on('app:show-log', showLog);
 ipcMain.on('app:open-url', (_e, url) => {
-  if (/^https:\/\/(github\.com|open-meteo\.com|www\.electronjs\.org|gram\.js\.org|my\.telegram\.org|alerts\.in\.ua|devs\.alerts\.in\.ua)\//.test(String(url))) {
+  if (/^https:\/\/(github\.com|open-meteo\.com|www\.electronjs\.org|gram\.js\.org|my\.telegram\.org|data\.humdata\.org|alerts\.in\.ua|devs\.alerts\.in\.ua)\//.test(String(url))) {
     require('electron').shell.openExternal(String(url));
   }
 });
@@ -1725,7 +1747,7 @@ ipcMain.handle('dl:pick-folder', async () => {
 
 ipcMain.handle('app:reset', () => {
   // скидаємо лише налаштування; історію сповіщень і сесію Telegram не чіпаємо
-  const keep = { calendar: settings.calendar, city: settings.city, favorites: settings.favorites, autoStart: settings.autoStart, runKeyMigrated: settings.runKeyMigrated, lastRunVersion: settings.lastRunVersion };
+  const keep = { calendar: settings.calendar, city: settings.city, favorites: settings.favorites, autoStart: settings.autoStart, runKeyMigrated: settings.runKeyMigrated, lastRunVersion: settings.lastRunVersion, onboarded: true };
   settings = { ...DEFAULTS, ...keep, notifications: { ...DEFAULTS.notifications }, tuning: { ...DEFAULTS.tuning }, downloads: { ...DEFAULTS.downloads } };
   saveSettings();
   I18N.setLang(settings.uiLang);
@@ -1882,7 +1904,6 @@ app.whenReady().then(() => {
   appIcons['atoll.calendar'] = calService.ICON;
   appIcons['atoll.downloads'] = DL_ICON;
   appIcons['atoll.alert'] = airAlert.ICON;
-  airAlert.load();
   clipHistory.load();
   createIsland();
   initTelegramApi();
@@ -1929,6 +1950,7 @@ app.whenReady().then(() => {
   dlWatcher.start();
   widgets.start();
   airAlert.start();
+  if (!settings.onboarded) setTimeout(openWelcome, 1200);
 });
 
 app.on('second-instance', openSettings);

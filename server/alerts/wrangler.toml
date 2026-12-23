@@ -1,0 +1,14 @@
+name = "atoll-alerts"
+main = "worker.js"
+compatibility_date = "2025-11-01"
+
+[[durable_objects.bindings]]
+name = "HUB"
+class_name = "AlertHub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["AlertHub"]
+
+# Ключ API сюди НЕ писати (репозиторій публічний):
+#   npx wrangler secret put ALERTS_TOKEN

@@ -1,20 +1,18 @@
 'use strict';
-// Повітряна тривога для вибраної області (API alerts.in.ua).
-// Токен — особистий для кожного користувача (видають за заявкою на alerts.in.ua/api-request):
-// правила сервісу забороняють вшивати спільний токен у програму. Зберігається зашифрованим (safeStorage).
-const path = require('path');
-const fs = require('fs');
-const { app, ipcMain, net, safeStorage } = require('electron');
+// Повітряна тривога для вибраної області (дані alerts.in.ua через наш сервер — server/alerts).
+// Ключ API зберігається лише на сервері: правила сервісу забороняють вшивати його в програму.
+const { app, ipcMain, net } = require('electron');
 const I18N = require('../src/i18n.js');
 const t = I18N.t;
 
-// Карта тривог тимчасово вимкнена: ймовірно, її буде оновлено прямо в додатку.
-// Щоб увімкнути знову — поставте true (налаштування користувачів і токени збережені).
-const AVAILABLE = false;
+// Адреса потоку: https://atoll-alerts.<піддомен>.workers.dev/v1/stream (див. server/alerts/README.md).
+// Порожня — розділ «Тривога» показується як недоступний.
+const FEED_URL = 'https://atoll-alerts.codmlifer.workers.dev/v1/stream';
+const feedUrl = () => (!app.isPackaged && process.env.ATOLL_ALERTS_URL) || FEED_URL;
 
-const API = 'https://api.alerts.in.ua/v1/alerts/active.json';
-const POLL_MS = 20000;        // 3 запити на хвилину — з запасом під ліміт 8–10/хв
-const BACKOFF_MS = 90000;     // після 429 чи помилки мережі
+const SILENCE_MS = 100000;    // сервер озивається щонайменше раз на 60–70 с; довша тиша — з'єднання мертве
+const RETRY_MIN_MS = 3000;
+const RETRY_MAX_MS = 60000;
 
 // UID областей з документації alerts.in.ua
 const REGIONS = [
@@ -34,30 +32,99 @@ const ICON = 'data:image/svg+xml;base64,' + Buffer.from(
   '<path d="M20 44V32a12 12 0 0 1 24 0v12z" fill="#fff"/><rect x="14" y="44" width="36" height="7" rx="3" fill="#fff"/>' +
   '<path d="M32 9v6M14 16l4 4M50 16l-4 4" stroke="#fff" stroke-width="4" stroke-linecap="round"/></svg>').toString('base64');
 
+const raionLabel = r => t('{r} район', { r: I18N.getLang() === 'en' ? r[1] : r[0] });
 const regionName = id => { const r = REGIONS.find(x => x.id === String(id)); return r ? t(r.name) : ''; };
+
+// місце: область або її район
+function placeName(p) {
+  const hit = p.raion && (RAIONS[p.region] || []).find(x => x[0] === p.raion);
+  return hit ? raionLabel(hit) : regionName(p.region);
+}
+const placeKey = p => `${p.region}|${p.raion || ''}`;
 
 function fmtDur(ms) {
   const m = Math.max(1, Math.round(ms / 60000));
   if (m < 60) return t('{n} хв', { n: m });
+  if (m >= 48 * 60) return t('{n} дн', { n: Math.floor(m / 1440) });
   return t('{h} год {m} хв', { h: Math.floor(m / 60), m: m % 60 });
 }
 
-/**
- * Які тривоги стосуються області. alerts — масив з API.
- * → { active, partial, places: [назви районів/громад], startedAt }
- */
-function evaluate(alerts, uid, withPartial) {
+// райони за областями (поділ 2020 року): { uid: [[українською, латинкою]] }.
+// Тривога в усіх районах — це тривога в усій області.
+const RAIONS = require('./ua-raions.json');
+const MAX_EXTRA = 5;
+const raionKey = title => String(title || '').replace(/ район$/, '').replace(/[’ʼ`]/g, "'");
+const isRaion = (uid, name) => (RAIONS[uid] || []).some(r => r[0] === name);
+
+// повітряні тривоги однієї області: { list, whole } — whole, якщо охоплено всю область
+function inRegion(alerts, uid) {
   uid = String(uid);
-  const mine = (alerts || []).filter(a => a && a.alert_type === 'air_raid' &&
+  const list = (alerts || []).filter(a => a && a.alert_type === 'air_raid' &&
     (String(a.location_uid) === uid || String(a.location_oblast_uid) === uid));
-  const whole = mine.filter(a => String(a.location_uid) === uid);
-  const parts = mine.filter(a => String(a.location_uid) !== uid);
-  const ts = a => Date.parse(a.started_at) || Date.now();
-  if (whole.length) return { active: true, partial: false, places: [], startedAt: Math.min(...whole.map(ts)) };
-  if (withPartial && parts.length) {
-    return { active: true, partial: true, places: [...new Set(parts.map(a => a.location_title).filter(Boolean))].slice(0, 6), startedAt: Math.min(...parts.map(ts)) };
+  const raions = new Set(list.filter(a => a.location_type === 'raion').map(a => String(a.location_uid)));
+  return { list, whole: list.some(a => String(a.location_uid) === uid) || raions.size >= (RAIONS[uid] ? RAIONS[uid].length : Infinity) };
+}
+
+const NONE = { active: false, partial: false, wide: false, yellow: false, places: [], startedAt: 0 };
+/**
+ * Які тривоги стосуються місця. alerts — список із сервера, place — { region, raion } (raion '' — уся область),
+ * opts: partial — зважати на тривогу в частині місця, yellow — 'soft' | 'same' | 'off'.
+ * → { active, partial, wide, yellow, places: [назви районів/громад], startedAt }
+ * wide — охоплено хоча б один цілий район. У прифронтових громадах тривога триває місяцями,
+ * тож районну від неї треба відрізняти: і для сповіщень, і для відліку часу.
+ */
+function evaluate(alerts, place, opts = {}) {
+  const uid = String(place.region);
+  if (opts.yellow === 'off') alerts = (alerts || []).filter(a => a && a.alert_level !== 'yellow');
+  let { list, whole } = inRegion(alerts, uid);
+  if (place.raion) {
+    list = list.filter(a => {
+      if (String(a.location_uid) === uid) return true;
+      const name = raionKey(a.location_type === 'raion' ? a.location_title : a.location_raion);
+      return name === place.raion || !isRaion(uid, name);       // невідома назва: краще зайве сповіщення, ніж пропущене
+    });
+    whole = list.some(a => a.location_type === 'raion' || String(a.location_uid) === uid);
   }
-  return { active: false, partial: false, places: [], startedAt: 0 };
+  if (!list.length || (!whole && opts.partial === false)) return NONE;
+  const big = list.filter(a => a.location_type === 'raion' || a.location_type === 'oblast');
+  const main = big.length ? big : list;
+  const st = {
+    active: true, partial: !whole, wide: big.length > 0, places: [],
+    yellow: opts.yellow !== 'same' && main.every(a => a.alert_level === 'yellow'),
+    startedAt: Math.min(...main.map(a => Date.parse(a.started_at) || Date.now()))
+  };
+  if (!whole) {
+    // спершу райони, далі громади; місто дублює свою громаду
+    const by = type => list.filter(a => a.location_type === type);
+    const shown = [...by('raion'), ...by('hromada')];
+    st.places = [...new Set((shown.length ? shown : list).map(a => a.location_title).filter(Boolean))].slice(0, 6);
+  }
+  return st;
+}
+
+// Що сталося між двома станами місця: 'start' | 'end' | ''
+function transition(prev, next) {
+  if (!prev.active) return next.active ? 'start' : '';
+  if (!next.active || (prev.wide && !next.wide)) return 'end';                 // лишилися тільки громади — для решти це відбій
+  if (prev.yellow && !next.yellow) return 'start';                             // загроза зросла
+  return (next.wide && !prev.wide) || (prev.partial && !next.partial) ? 'start' : '';
+}
+
+// стан усіх областей для карти, без тривоги — немає ключа:
+// { uid: { part, yellow, since, items: [{ type, name, raion, since, yellow }] } }
+// Рівні як на alerts.in.ua: якщо в області є і червоний, і жовтий — область вважаємо червоною.
+function overview(alerts) {
+  const map = {};
+  for (const { id } of REGIONS) {
+    const { list, whole } = inRegion(alerts, id);
+    if (!list.length) continue;
+    const since = a => Date.parse(a.started_at) || Date.now();
+    map[id] = {
+      part: !whole, yellow: list.every(a => a.alert_level === 'yellow'), since: evaluate(alerts, { region: id }).startedAt,
+      items: list.map(a => ({ type: a.location_type, name: a.location_title || '', raion: a.location_raion || '', since: since(a), yellow: a.alert_level === 'yellow' }))
+    };
+  }
+  return map;
 }
 
 /**
@@ -66,198 +133,224 @@ function evaluate(alerts, uid, withPartial) {
 function create(ctx) {
   const { send, sendSettingsWin, addToHistory, log } = ctx;
   const S = () => ctx.getSettings().alert;
-  const tokenFile = () => path.join(app.getPath('userData'), 'alert-token.bin');
 
-  let token = '';
-  let timer = null;
-  let lastModified = '';
-  let lastAlerts = null;          // останній список з API
-  let cur = null;                 // { active, partial, places, startedAt } — null до першої відповіді
-  let status = { code: 'off', error: '', checkedAt: 0 };
+  let conn = null;                // { ctl, seenAt } — поточне з'єднання
+  let retryTimer = null;
+  let watchdog = null;
+  let lastAlerts = null;          // останній список із сервера
+  let cur = null;                 // Map: ключ місця → стан (див. evaluate); null до першої відповіді
+  let status = { code: 'off', error: '' };
   let failures = 0;
 
-  function loadToken() {
-    try {
-      if (!fs.existsSync(tokenFile()) || !safeStorage.isEncryptionAvailable()) return;
-      token = safeStorage.decryptString(fs.readFileSync(tokenFile())).trim();
-    } catch (e) { log('тривога: не вдалося прочитати токен', e.message); }
-  }
-  function saveToken() {
-    try {
-      if (!token) { fs.rmSync(tokenFile(), { force: true }); return; }
-      if (!safeStorage.isEncryptionAvailable()) { log('тривога: шифрування недоступне — токен лише до перезапуску'); return; }
-      fs.writeFileSync(tokenFile(), safeStorage.encryptString(token));
-    } catch (e) { log('тривога: не вдалося зберегти токен', e.message); }
-  }
+  const wanted = () => !!(feedUrl() && S().enabled && S().region);
 
-  async function request(tok, useCache) {
-    const headers = { Authorization: 'Bearer ' + tok, 'User-Agent': 'Atoll/' + app.getVersion() };
-    if (useCache && lastModified) headers['If-Modified-Since'] = lastModified;
-    const ctl = new AbortController();
-    const tm = setTimeout(() => ctl.abort(), 15000);
-    try {
-      const res = await net.fetch(API, { headers, signal: ctl.signal, cache: 'no-store' });
-      if (res.status === 304) return { notModified: true };
-      if (res.status === 401) return { error: 'token' };
-      if (res.status === 403) return { error: 'forbidden' };
-      if (res.status === 429) return { error: 'limit' };
-      if (!res.ok) return { error: 'http', message: 'HTTP ' + res.status };
-      const j = await res.json();
-      if (useCache) lastModified = res.headers.get('last-modified') || '';
-      return { alerts: Array.isArray(j && j.alerts) ? j.alerts : [] };
-    } catch (e) {
-      return { error: 'net', message: e.name === 'AbortError' ? t('Час очікування вичерпано') : e.message };
-    } finally { clearTimeout(tm); }
-  }
+  // своє місце — перше, далі додаткові
+  const places = () => {
+    const s = S();
+    return [{ region: s.region, raion: s.raion, sound: s.sound, main: true }, ...s.extra.map(e => ({ ...e, main: false }))];
+  };
+  const evalAll = () => new Map(places().map(p => [placeKey(p), evaluate(lastAlerts, p, S())]));
 
   const ERR = {
-    token: () => t('Токен не підходить — перевірте його або отримайте новий'),
-    forbidden: () => t('Доступ заборонено: сервіс блокує запити з цієї мережі (VPN?)'),
     limit: () => t('Забагато запитів — спробую трохи пізніше'),
-    net: m => t('Немає зв\'язку з alerts.in.ua') + (m ? ` (${m})` : ''),
-    http: m => m || t('Помилка сервісу')
+    net: () => t('Немає зв\'язку з сервером тривог'),
+    upstream: () => t('Немає зв\'язку з alerts.in.ua'),
+    denied: () => t('Помилка сервісу')
   };
 
   function payload() {
     const s = S();
+    const all = places().map(p => ({ key: placeKey(p), region: p.region, raion: p.raion || '', name: placeName(p), main: p.main, sound: !!p.sound, ...((cur && cur.get(placeKey(p))) || NONE) }));
+    const me = all[0];
     return {
-      enabled: !!s.enabled && !!token && !!s.region,
-      region: s.region, regionName: regionName(s.region),
-      active: !!(cur && cur.active), partial: !!(cur && cur.partial),
-      places: cur ? cur.places : [], startedAt: cur ? cur.startedAt : 0,
+      enabled: wanted(), available: !!feedUrl(),
+      map: lastAlerts && overview(lastAlerts),
+      region: s.region, raion: s.raion, regionName: me.name,
+      active: me.active, partial: me.partial, yellow: me.yellow, places: me.places, startedAt: me.startedAt,
+      watch: s.region ? all : [], canAdd: s.extra.length < MAX_EXTRA,
       stale: status.code === 'error',
       glow: s.glow !== false
     };
   }
   function info() {
-    return { hasToken: !!token, encryption: safeStorage.isEncryptionAvailable(), status, regions: REGIONS.map(r => ({ id: r.id, name: t(r.name) })), state: payload() };
+    return {
+      available: !!feedUrl(), status, state: payload(),
+      regions: REGIONS.map(r => ({ id: r.id, name: t(r.name), uk: r.name, raions: (RAIONS[r.id] || []).map(x => ({ id: x[0], name: raionLabel(x) })) }))
+    };
   }
   function broadcast() {
     send('alert:state', payload());
     sendSettingsWin('alert:info', info());
   }
 
-  // порівнюємо новий стан зі старим: початок, відбій, зміна «частково → вся область»
-  function apply(next, silent) {
+  // порівнюємо новий стан кожного місця зі старим
+  function apply(silent) {
     const prev = cur;
-    cur = next;
-    const s = S();
-    const name = regionName(s.region);
-    if (!silent && prev) {
-      if (next.active && !prev.active) event('start', next, name);
-      else if (!next.active && prev.active) event('end', prev, name);
-      else if (next.active && prev.partial && !next.partial) event('start', next, name);   // поширилась на всю область
-    } else if (silent && next.active) {
-      log('тривога: триває з', new Date(next.startedAt).toLocaleTimeString(), '·', name, next.partial ? '(частково)' : '');
+    cur = evalAll();
+    for (const p of places()) {
+      const was = prev && prev.get(placeKey(p)), now = cur.get(placeKey(p));
+      if (!silent && was) {
+        const type = transition(was, now);
+        if (type) event(type, type === 'start' ? now : was, p);
+      } else if (now.active) {
+        log('тривога: триває з', new Date(now.startedAt).toLocaleTimeString(), '·', placeName(p), now.partial ? '(частково)' : '');
+      }
     }
     broadcast();
   }
 
-  function event(type, st, name) {
-    const s = S();
-    const dur = type === 'end' ? Date.now() - (st.startedAt || Date.now()) : 0;
-    const where = st.partial && st.places.length ? `${name}: ${st.places.join(', ')}` : name;
-    log('тривога:', type === 'start' ? 'початок' : 'відбій', '·', where, dur ? '· тривала ' + fmtDur(dur) : '');
-    send('alert:event', { type, regionName: name, partial: st.partial, places: st.places, startedAt: st.startedAt, durationMs: dur, sound: !!s.sound });
+  function event(type, st, p) {
+    const start = type === 'start', name = placeName(p);
+    const dur = start ? 0 : Date.now() - (st.startedAt || Date.now());
+    // відбій, але десь поруч тривога ще є — чесно кажемо де
+    const places = start ? st.places : evaluate(lastAlerts, p, { yellow: S().yellow }).places;
+    const list = places.join(', ');
+    log('тривога:', start ? (st.yellow ? 'жовтий рівень' : 'початок') : 'відбій', '·', name, start ? list : `· тривала ${fmtDur(dur)}${list ? ' · ще триває: ' + list : ''}`);
+    send('alert:event', { type, key: placeKey(p), main: p.main, regionName: name, partial: st.partial, yellow: st.yellow, places, startedAt: st.startedAt, durationMs: dur, sound: !!p.sound });
     addToHistory({
-      key: `alert|${type}|${s.region}|${st.startedAt}`, id: 0, appKey: 'atoll.alert', aumid: '', kind: 'alert',
+      key: `alert|${type}|${placeKey(p)}|${st.startedAt}|${st.yellow ? 'y' : 'r'}${st.wide ? 'w' : ''}${st.partial ? 'p' : ''}`, id: 0, appKey: 'atoll.alert', aumid: '', kind: 'alert',
       app: t('Повітряна тривога'),
-      title: type === 'start' ? (st.partial ? t('Тривога частково: {r}', { r: name }) : t('Повітряна тривога: {r}', { r: name })) : t('Відбій тривоги: {r}', { r: name }),
-      body: type === 'start' ? (st.partial ? st.places.join(', ') : t('Пройдіть в укриття')) : t('Тривала {d}', { d: fmtDur(dur) }),
+      title: !start ? t('Відбій тривоги: {r}', { r: name })
+        : st.yellow ? t('Жовтий рівень: {r}', { r: name })
+        : st.partial ? t('Тривога частково: {r}', { r: name }) : t('Повітряна тривога: {r}', { r: name }),
+      body: start ? list || (st.yellow ? t('Попередня загроза, стежте за оголошеннями') : t('Пройдіть в укриття'))
+        : t('Тривала {d}', { d: fmtDur(dur) }) + (list ? ' · ' + t('Ще триває: {p}', { p: list }) : ''),
       time: Date.now(), read: false
     });
   }
 
-  async function poll() {
-    clearTimeout(timer);
-    const s = S();
-    if (!AVAILABLE) {
-      status = { code: 'unavailable', error: '', checkedAt: 0 };
-      cur = null;
-      broadcast();
-      return;
-    }
-    if (!s.enabled || !token || !s.region) {
-      status = { code: !s.enabled ? 'off' : !token ? 'no-token' : 'no-region', error: '', checkedAt: 0 };
-      cur = null;
-      broadcast();
-      return;
-    }
-    const r = await request(token, true);
-    let next = POLL_MS;
-    if (r.error) {
-      failures++;
-      status = { code: 'error', error: ERR[r.error](r.message), checkedAt: Date.now() };
-      if (failures === 1 || failures % 10 === 0) log('тривога: помилка', r.error, r.message || '');
-      if (r.error === 'token') { broadcast(); return; }       // далі не питаємо, доки не змінять токен
-      if (r.error === 'limit' || failures >= 3) next = BACKOFF_MS;
-      broadcast();
-    } else {
-      failures = 0;
-      status = { code: 'ok', error: '', checkedAt: Date.now() };
-      if (!r.notModified) lastAlerts = r.alerts;
-      if (lastAlerts) {
-        const first = cur === null;
-        apply(evaluate(lastAlerts, s.region, s.partial !== false), first);
-      } else broadcast();
-    }
-    timer = setTimeout(poll, next);
+  function setStatus(code, error = '') {
+    if (status.code === code && status.error === error) return;
+    status = { code, error };
+    broadcast();
   }
 
-  // після зміни налаштувань: нова область чи «частково» — новий відлік без сповіщень
+  function onMessage(event, data) {
+    if (event === 'state' && Array.isArray(data.alerts)) {
+      lastAlerts = data.alerts;
+      status = { code: 'ok', error: '' };
+      apply(cur === null);
+    } else if (event === 'ok') {
+      if (cur) setStatus('ok');
+    } else if (event === 'down') {
+      setStatus('error', (ERR[data.error] || ERR.upstream)());
+    }
+  }
+
+  // Server-Sent Events: повідомлення розділені порожнім рядком, рядки з «:» — лише ознака життя
+  async function connect() {
+    clearTimeout(retryTimer);
+    const me = conn = { ctl: new AbortController(), seenAt: Date.now() };
+    let reason = '';
+    try {
+      const res = await net.fetch(feedUrl(), { signal: me.ctl.signal, cache: 'no-store', headers: { Accept: 'text/event-stream' } });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (conn !== me) return;
+        if (done) break;
+        me.seenAt = Date.now();
+        buf += dec.decode(value, { stream: true });
+        let i;
+        while ((i = buf.indexOf('\n\n')) >= 0) {
+          const lines = buf.slice(0, i).split('\n');
+          buf = buf.slice(i + 2);
+          const field = n => { const l = lines.find(x => x.startsWith(n + ': ')); return l ? l.slice(n.length + 2) : ''; };
+          const event = field('event');
+          if (!event) continue;
+          onMessage(event, JSON.parse(field('data') || '{}'));
+          failures = 0;
+        }
+      }
+      reason = 'сервер закрив з\'єднання';
+    } catch (e) { reason = e.message; }
+    if (conn !== me) return;                 // вимкнули або вже перепідключаємося
+    conn = null;
+    me.ctl.abort();
+    failures++;
+    if (failures === 1 || failures % 10 === 0) log('тривога: з\'єднання втрачено', reason);
+    if (failures >= 2) setStatus('error', ERR.net());    // один обрив — звична річ, не лякаємо
+    // випадковий розкид, щоб після перезапуску сервера всі не прийшли одночасно
+    const wait = Math.min(RETRY_MAX_MS, RETRY_MIN_MS * 2 ** (failures - 1)) * (0.5 + Math.random() / 2);
+    retryTimer = setTimeout(connect, wait);
+  }
+
+  function disconnect() {
+    clearTimeout(retryTimer);
+    const c = conn;
+    conn = null;
+    if (c) c.ctl.abort();
+  }
+
+  // нове місце чи інші правила — новий відлік без сповіщень
   function restart() {
-    clearTimeout(timer);
     cur = null;
-    lastModified = '';
-    lastAlerts = null;
+    if (!wanted()) {
+      disconnect();
+      lastAlerts = null;
+      status = { code: !feedUrl() ? 'unavailable' : !S().enabled ? 'off' : 'no-region', error: '' };
+      broadcast();
+      return;
+    }
+    if (conn && lastAlerts) {                // список уже є — лише перерахувати для нової області
+      apply(true);
+      return;
+    }
+    disconnect();
     failures = 0;
-    timer = setTimeout(poll, 300);
+    status = { code: 'connecting', error: '' };
+    broadcast();
+    connect();
+  }
+
+  // обірване з'єднання може «висіти» (сон, зміна мережі) — перепідключаємося
+  function checkAlive() {
+    if (!conn || Date.now() - conn.seenAt < SILENCE_MS) return;
+    log('тривога: сервер мовчить — перепідключаюся');
+    disconnect();
+    setStatus('error', ERR.net());
+    connect();
   }
 
   function clean(c) {
     if (!('alert' in c)) return;
     const a = { ...S(), ...(c.alert || {}) };
+    const place = p => {
+      const region = REGIONS.some(r => r.id === String(p.region)) ? String(p.region) : '';
+      return { region, raion: isRaion(region, p.raion) ? p.raion : '' };
+    };
+    const me = place(a);
+    const seen = new Set([placeKey(me)]);
     c.alert = {
       enabled: !!a.enabled,
-      region: REGIONS.some(r => r.id === String(a.region)) ? String(a.region) : '',
+      ...me,
       partial: a.partial !== false,
+      yellow: ['soft', 'same', 'off'].includes(a.yellow) ? a.yellow : 'soft',
+      extra: (Array.isArray(a.extra) ? a.extra : []).filter(Boolean).map(e => ({ ...place(e), sound: !!e.sound }))
+        .filter(e => e.region && !seen.has(placeKey(e)) && seen.add(placeKey(e))).slice(0, MAX_EXTRA),
       sound: !!a.sound,
       glow: a.glow !== false
     };
   }
   function after(c, prev) {
     if (!('alert' in c)) return;
-    const n = c.alert;
-    if (!prev || n.enabled !== prev.enabled || n.region !== prev.region || n.partial !== prev.partial) restart();
+    const rules = a => JSON.stringify([a.enabled, a.partial, a.yellow, placeKey(a), (a.extra || []).map(placeKey)]);
+    if (!prev || rules(c.alert) !== rules(prev)) restart();
     else broadcast();
   }
 
   ipcMain.handle('alert:info', () => info());
-  ipcMain.handle('alert:set-token', async (_e, raw) => {
-    if (!AVAILABLE) return { ok: false, error: t('Карта тривог поки недоступна') };
-    const tok = String(raw || '').trim();
-    if (!/^[\w.\-:]{10,200}$/.test(tok)) return { ok: false, error: t('Схоже, це не токен — скопіюйте його повністю з листа') };
-    const r = await request(tok, false);
-    if (r.error) return { ok: false, error: ERR[r.error](r.message) };
-    token = tok;
-    saveToken();
-    log('тривога: токен збережено');
-    restart();
-    return { ok: true };
-  });
-  ipcMain.handle('alert:clear-token', () => {
-    token = '';
-    saveToken();
-    restart();
-    return info();
-  });
-
   return {
     ICON, payload, clean, after,
-    load() { loadToken(); },
-    start() { if (AVAILABLE) timer = setTimeout(poll, 3000); else poll(); },
-    stop() { clearTimeout(timer); }
+    start() {
+      watchdog = setInterval(checkAlive, 10000);
+      restart();
+    },
+    stop() { clearInterval(watchdog); disconnect(); }
   };
 }
 
-module.exports = { create, evaluate, REGIONS, ICON, AVAILABLE };
+module.exports = { create, evaluate, transition, overview, REGIONS, ICON };

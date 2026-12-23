@@ -86,8 +86,6 @@ contextBridge.exposeInMainWorld('myland', {
 
   // повітряна тривога
   alertInfo: () => ipcRenderer.invoke('alert:info'),
-  alertSetToken: token => ipcRenderer.invoke('alert:set-token', token),
-  alertClearToken: () => ipcRenderer.invoke('alert:clear-token'),
 
   // історія буфера обміну
   clipGet: () => ipcRenderer.invoke('clip:get'),
@@ -100,6 +98,7 @@ contextBridge.exposeInMainWorld('myland', {
   releasesUrl: () => ipcRenderer.invoke('update:releases-url'),
   openData: () => ipcRenderer.send('app:open-data'),
   openLog: () => ipcRenderer.send('app:open-log'),
+  showLog: () => ipcRenderer.send('app:show-log'),
   openUrl: url => ipcRenderer.send('app:open-url', url),
   resetSettings: () => ipcRenderer.invoke('app:reset'),
 

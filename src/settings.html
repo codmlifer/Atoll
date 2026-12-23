@@ -75,7 +75,10 @@
     .muted-list .none { color:var(--dim); font-size:12px; }
     button.ghost.danger:hover { background:rgba(239,68,68,.25); border-color:rgba(239,68,68,.5); }
     .ok { color:var(--accent); } .bad { color:#f59e0b; }
-    .hidden { display:none !important; }
+    .hidden, .off-row { display:none !important; }     /* off-row: параметр вимкненого віджета, пошук його знаходить */
+    .off-row + .row { border-top:1px solid var(--line); }
+    .al-add { display:flex; gap:8px; flex-wrap:wrap; }
+    .al-ctl { display:flex; align-items:center; gap:10px; font-size:12px; color:var(--dim); }
     .card.off { opacity:.45; pointer-events:none; }
     .tga-block { padding:4px 14px 12px; }
     .tga-block .hint { color:var(--dim); font-size:12px; margin-top:2px; }
@@ -167,6 +170,36 @@
       border-radius:0 3px 3px 0; background:var(--accent);
     }
     .nav-item.active svg { color:var(--accent); }
+    .nav-search { width:100%; background:#111114; border:1px solid var(--line); border-radius:9px; padding:8px 11px; margin-bottom:8px; color:var(--fg); font:inherit; font-size:13px; outline:none; flex:none; }
+    .nav-search:focus { border-color:var(--accent); }
+    .nav-search::-webkit-search-cancel-button { filter:invert(.7); }
+    .side.searching .nav-item, .side.searching .side-foot { display:none; }
+    .nav-results { display:none; flex:1; min-height:0; overflow-y:auto; flex-direction:column; gap:2px; scrollbar-width:thin; scrollbar-color:#33333b transparent; }
+    .side.searching .nav-results { display:flex; }
+    .nav-res { border:0; border-radius:10px; background:transparent; color:var(--fg); font:inherit; font-size:13px; line-height:1.35; text-align:left; padding:8px 12px; cursor:pointer; flex:none; }
+    .nav-res small { display:block; color:var(--dim); font-size:11px; }
+    .nav-res:hover, .nav-res.on { background:#1c1c22; }
+    .nav-none { color:var(--dim); font-size:12.5px; padding:10px 12px; }
+    .found { animation:found 2s ease-out; border-radius:10px; }
+    @keyframes found { 0%, 45% { background:color-mix(in srgb, var(--accent) 24%, transparent); } 100% { background:transparent; } }
+
+    /* майстер першого запуску */
+    .modal .wel-box { height:auto; max-height:100%; width:min(480px, 100%); padding:26px 28px 20px; overflow-y:auto; }
+    .wel-box h1 { margin:14px 0 4px; }
+    .wel-box p { color:var(--dim); font-size:13px; line-height:1.5; margin-bottom:16px; }
+    .wel-dots { display:flex; gap:6px; }
+    .wel-dots i { height:4px; flex:1; border-radius:2px; background:#2a2a31; }
+    .wel-dots i.on { background:var(--accent); }
+    .wel-step { min-height:230px; }
+    .wel-step .search { padding:0; }
+    .wel-step .results { max-height:170px; overflow-y:auto; }
+    .wel-langs { display:flex; flex-direction:column; gap:8px; }
+    .wel-langs button { background:#111114; border:1px solid var(--line); border-radius:10px; padding:12px 14px; color:var(--fg); font:inherit; text-align:left; cursor:pointer; }
+    .wel-langs button.sel { border-color:var(--accent); }
+    .wel-step select.sel { width:100%; }
+    .wel-now { font-size:13px; margin-top:10px; }
+    .wel-foot { display:flex; gap:8px; margin-top:16px; }
+
     .side-foot { margin-top:auto; padding:10px 12px; font-size:11px; line-height:1.45; color:#6d6d78; }
 
     .content { flex:1; min-width:0; overflow-y:auto; scroll-behavior:smooth; position:relative; }
@@ -415,12 +448,14 @@
 
   <div class="shell">
     <nav class="side">
+      <input type="search" class="nav-search" id="navSearch" placeholder="Пошук налаштувань" title="Ctrl+F" autocomplete="off" spellcheck="false">
+      <div class="nav-results" id="navResults"></div>
       <button class="nav-item active" data-sec="look"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.6-.9 1.2-1.8l-.4-.9c-.5-1 .2-2.3 1.4-2.3H17a4 4 0 0 0 4-4c0-5-4-9-9-9z"/><circle cx="7.5" cy="11" r="1.2" fill="currentColor"/><circle cx="10.5" cy="7.5" r="1.2" fill="currentColor"/><circle cx="15" cy="7.5" r="1.2" fill="currentColor"/></svg><span>Оформлення</span></button>
       <button class="nav-item" data-sec="notifs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/></svg><span>Сповіщення</span></button>
       <button class="nav-item" data-sec="telegram"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M21 4 3 11l6 2 2 6 3-4 5 4z"/><path d="m9 13 8-6"/></svg><span>Telegram</span></button>
       <button class="nav-item" data-sec="calendar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg><span>Календар</span></button>
       <button class="nav-item" data-sec="downloads"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/></svg><span>Завантаження</span></button>
-      <button class="nav-item" data-sec="alert"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18v-5a5 5 0 0 1 10 0v5"/><path d="M5 18h14v3H5zM12 3v2M4.2 6.2l1.4 1.4M19.8 6.2l-1.4 1.4"/></svg><span>Тривога</span><em class="nav-soon">скоро</em></button>
+      <button class="nav-item" data-sec="alert"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18v-5a5 5 0 0 1 10 0v5"/><path d="M5 18h14v3H5zM12 3v2M4.2 6.2l1.4 1.4M19.8 6.2l-1.4 1.4"/></svg><span>Тривога</span><em class="nav-soon hidden" id="alSoon">скоро</em></button>
       <button class="nav-item" data-sec="widgets"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="3.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="3.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/></svg><span>Віджети</span></button>
       <button class="nav-item" data-sec="launch"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M5 15c-1.5 1.5-2 5-2 5s3.5-.5 5-2"/><path d="M9 15l-3-3 3-5c2.5-3.5 6.5-4.5 11-4-.5 4.5-1.5 8.5-5 11l-5 3z"/><circle cx="14.5" cy="9.5" r="1.6"/></svg><span>Запуск</span></button>
       <button class="nav-item" data-sec="screen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/><rect x="9" y="6" width="6" height="2" rx="1" fill="currentColor"/></svg><span>Екран</span></button>
@@ -714,9 +749,9 @@
   </div>
       </section>
 
-      <section id="sec-alert" class="unavailable">
+      <section id="sec-alert">
         <div class="sec-head"><h1>Повітряна тривога</h1><p>Червоне світіння острівця, сповіщення про початок і відбій, тривалість тривоги</p></div>
-  <div class="unavail-note">
+  <div class="unavail-note hidden" id="alUnavail">
     <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16.5v.5"/></svg>
     <div><b>Карта тривог тимчасово недоступна</b><div>Найімовірніше, її буде оновлено прямо в додатку — нічого перевстановлювати не доведеться.</div></div>
   </div>
@@ -726,37 +761,32 @@
       <div>Дані від alerts.in.ua<div class="hint" id="alStatus">Не підключено</div></div>
       <span class="sdot" id="alDot"></span>
     </div>
-    <div class="tga-block" id="alTokenBlock">
-      <div class="hint" style="margin-bottom:8px" data-i18n-html="alertIntro">
-        Потрібен особистий токен API — його безкоштовно видає волонтерський проєкт alerts.in.ua.
-        Заповніть коротку форму на <a href="#" id="alRequest">alerts.in.ua/api-request</a>, токен прийде на пошту.
-        Atoll зберігає його зашифрованим лише на цьому комп'ютері.
-      </div>
-      <div class="fields"><input type="password" id="alToken" placeholder="Токен API alerts.in.ua" autocomplete="off" spellcheck="false"></div>
-      <div class="tga-err hidden" id="alErr"></div>
-      <div class="btns"><button class="ghost primary" id="alSave">Перевірити й зберегти</button></div>
-    </div>
-    <div class="tga-block hidden" id="alTokenSet">
-      <div class="btns"><button class="ghost" id="alChange">Змінити токен</button><button class="ghost danger" id="alForget">Забути токен</button></div>
-    </div>
   </div>
 
   <h2>Тривога в острівці</h2>
   <div class="card">
     <div class="row">
-      <div>Стежити за тривогою<div class="hint">Острівець перевіряє тривоги кожні 20 секунд</div></div>
+      <div>Стежити за тривогою<div class="hint">Дані оновлюються приблизно раз на 15 секунд</div></div>
       <label class="switch"><input type="checkbox" id="alEnabled"><span></span></label>
     </div>
     <div class="row">
       <div>Область</div>
       <select class="sel" id="alRegion"></select>
     </div>
+    <div class="row" id="alRaionRow">
+      <div>Район<div class="hint">Лише тривоги вашого району та всієї області</div></div>
+      <select class="sel" id="alRaion"></select>
+    </div>
     <div class="row">
-      <div>Тривога в окремих районах і громадах<div class="hint">Показувати й тоді, коли тривога лише в частині області</div></div>
+      <div>Тривога в окремих районах і громадах<div class="hint">Показувати й тоді, коли тривога лише в частині вибраного місця</div></div>
       <label class="switch"><input type="checkbox" id="alPartial"><span></span></label>
     </div>
     <div class="row">
-      <div>Червоне світіння острівця<div class="hint">Поки триває тривога. Мітку з тривалістю видно завжди.</div></div>
+      <div>Жовтий рівень<div class="hint">Попередня загроза, наприклад дрони</div></div>
+      <select class="sel" id="alYellow"><option value="soft">М'якший сигнал</option><option value="same">Як звичайна тривога</option><option value="off">Не сповіщати</option></select>
+    </div>
+    <div class="row">
+      <div>Світіння острівця<div class="hint">Поки триває тривога у вашому місці. Мітку з тривалістю видно завжди.</div></div>
       <label class="switch"><input type="checkbox" id="alGlow"><span></span></label>
     </div>
     <div class="row">
@@ -764,6 +794,16 @@
       <label class="switch"><input type="checkbox" id="alSound"><span></span></label>
     </div>
     <div class="hint" style="padding:8px 14px 12px">Atoll — не заміна офіційним сповіщенням. Дані можуть надходити із затримкою: завжди орієнтуйтеся на сирени та застосунок «Повітряна тривога».</div>
+  </div>
+
+  <h2>Інші місця</h2>
+  <div class="card">
+    <div class="row"><div>Стежити ще за кимось<div class="hint">Наприклад, за областю батьків: сповіщення, відбій і мітка з назвою. До 5 місць.</div></div></div>
+    <div id="alExtra"></div>
+    <div class="row" id="alAddRow">
+      <div class="al-add"><select class="sel" id="alAddRegion"></select><select class="sel" id="alAddRaion"></select></div>
+      <button class="ghost" id="alAdd">Додати</button>
+    </div>
   </div>
       </section>
 
@@ -976,6 +1016,17 @@
     </div>
   </div>
 
+  <h2>Діагностика</h2>
+  <div class="card">
+    <div class="row">
+      <div>Журнал подій<div class="hint">Допоможе з'ясувати, що пішло не так. Перегляньте його перед надсиланням: там є назви треків, файлів, подій календаря та імена з Telegram.</div></div>
+      <div style="display:flex;gap:6px">
+        <button class="ghost" id="showLog">Показати в папці</button>
+        <button class="ghost primary" id="openLog">Відкрити журнал</button>
+      </div>
+    </div>
+  </div>
+
   <h2>Можливості</h2>
   <div class="card"><div class="features">
     <div class="feat"><span class="fi">🎵</span><div><b>Музика</b><p>Керування будь-яким плеєром Windows: пауза, перемикання, обкладинка й прогрес треку.</p></div></div>
@@ -1019,9 +1070,8 @@
       <div class="rng"><input type="range" data-tune="weatherMin" min="5" max="60" step="5"><span class="val wide" data-unit="хв"></span></div>
     </div>
     <div class="row">
-      <div>Службове<div class="hint">Журнал подій, папка з даними та скидання налаштувань (історія й Telegram не зачіпаються)</div></div>
+      <div>Службове<div class="hint">Папка з даними та скидання налаштувань (історія й Telegram не зачіпаються)</div></div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
-        <button class="ghost" id="openLog">Журнал</button>
         <button class="ghost" id="openData">Папка даних</button>
         <button class="ghost danger" id="resetAll">Скинути</button>
       </div>
@@ -1036,6 +1086,34 @@
         <div class="end-space"></div>
       </div>
     </main>
+  </div>
+
+  <div class="modal hidden" id="welModal">
+    <div class="modal-box wel-box">
+      <div class="wel-dots" id="welDots"><i></i><i></i><i></i></div>
+      <div class="wel-step" data-step="1">
+        <h1>Вітаємо в Atoll</h1><p>Три короткі кроки, і острівець готовий. Усе можна змінити пізніше в налаштуваннях.</p>
+        <div class="wel-langs" id="welLangs"></div>
+      </div>
+      <div class="wel-step" data-step="2">
+        <h1>Ваше місто</h1><p>Для погоди в острівці. Прогноз дає Open-Meteo: туди надсилаються лише координати міста.</p>
+        <div class="search">
+          <input type="text" id="welCity" placeholder="Пошук міста, напр. Львів" autocomplete="off" spellcheck="false">
+          <div class="results" id="welResults"></div>
+        </div>
+        <div class="wel-now" id="welCityNow"></div>
+      </div>
+      <div class="wel-step" data-step="3">
+        <h1>Повітряна тривога</h1><p>Виберіть область, і острівець попередить про початок тривоги та відбій. Atoll — не заміна офіційним сповіщенням: дані можуть надходити із затримкою.</p>
+        <select class="sel" id="welRegion"></select>
+      </div>
+      <div class="wel-foot">
+        <button class="ghost" id="welSkip">Пропустити</button>
+        <span style="flex:1"></span>
+        <button class="ghost" id="welBack">Назад</button>
+        <button class="ghost primary" id="welNext">Далі</button>
+      </div>
+    </div>
   </div>
 
   <div class="modal hidden" id="notesModal">

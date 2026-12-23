@@ -258,6 +258,9 @@
           <button class="btn gear" id="wdgBtn" title="Віджети: курси, Bluetooth, мікрофон і камера">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="3.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="3.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/></svg>
           </button>
+          <button class="btn gear" id="mapBtn" title="Карта тривог">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M9 4 3.5 6.5v13L9 17l6 2.5 5.5-2.5V4L15 6.5zM9 4v13M15 6.5v13"/></svg>
+          </button>
           <button class="btn gear" id="gear" title="Налаштування">
             <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8">
               <circle cx="12" cy="12" r="3"/>
@@ -302,6 +305,23 @@
         <div class="n-title">Віджети</div>
       </div>
       <div class="n-list wdg-list" id="wdgList"></div>
+     </div>
+
+     <!-- Карта тривог -->
+     <div class="pane pane-map">
+      <div class="n-head">
+        <button class="btn n-back" id="mapBack" title="Назад">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
+        </button>
+        <div class="n-title">Карта тривог</div>
+        <span class="map-src">alerts.in.ua · OCHA</span>
+      </div>
+      <div class="map-box" id="mapBox"><div class="map-key"><span><i class="k-red"></i>Тривога: нова → давня</span><span><i class="k-yellow"></i>Жовтий рівень</span></div></div>
+      <div class="map-foot">
+        <div class="map-text"><div class="map-name" id="mapName"></div><div class="map-state" id="mapState"></div></div>
+        <button class="tu-btn hidden" id="mapAdd">Додати</button>
+        <button class="tu-btn primary hidden" id="mapWatch">Стежити</button>
+      </div>
      </div>
 
      <!-- Історія буфера обміну -->
@@ -376,6 +396,7 @@
   <script src="i18n-data.js"></script>
   <script src="i18n.js"></script>
   <script src="themes.js"></script>
+  <script src="ua-map.js"></script>
   <script src="island.js"></script>
 </body>
 </html>

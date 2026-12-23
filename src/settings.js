@@ -123,36 +123,41 @@ $('#offset').addEventListener('input', e => {
   offT = setTimeout(async () => render(await myland.setSettings({ offsetY: Number(e.target.value) })), 60);
 });
 
-let searchT;
-$('#city').addEventListener('input', e => {
-  clearTimeout(searchT);
-  const q = e.target.value;
-  searchT = setTimeout(async () => {
-    const list = await myland.searchCity(q);
-    const box = $('#results');
-    box.innerHTML = '';
-    if (q.trim().length >= 2 && !list.length) {
-      const d = document.createElement('div');
-      d.className = 'res'; d.style.cursor = 'default'; d.textContent = T('Нічого не знайдено');
-      box.appendChild(d);
-      return;
-    }
-    list.forEach(r => {
-      const d = document.createElement('div');
-      d.className = 'res';
-      d.textContent = r.name + ' ';
-      const sm = document.createElement('small');
-      sm.textContent = [r.admin, r.country].filter(Boolean).join(', ');
-      d.appendChild(sm);
-      d.addEventListener('click', async () => {
-        box.innerHTML = '';
-        $('#city').value = '';
-        render(await myland.setSettings({ city: r }));
+// пошук міста: розділ «Погода» і майстер першого запуску
+function citySearch(inp, box, onPick) {
+  let timer, seq = 0;
+  inp.addEventListener('input', () => {
+    clearTimeout(timer);
+    const q = inp.value, my = ++seq;
+    timer = setTimeout(async () => {
+      const list = await myland.searchCity(q);
+      if (my !== seq) return;                      // уже набрали щось інше
+      box.innerHTML = '';
+      if (q.trim().length >= 2 && !list.length) {
+        const d = document.createElement('div');
+        d.className = 'res'; d.style.cursor = 'default'; d.textContent = T('Нічого не знайдено');
+        box.appendChild(d);
+        return;
+      }
+      list.forEach(r => {
+        const d = document.createElement('div');
+        d.className = 'res';
+        d.textContent = r.name + ' ';
+        const sm = document.createElement('small');
+        sm.textContent = [r.admin, r.country].filter(Boolean).join(', ');
+        d.appendChild(sm);
+        d.addEventListener('click', async () => {
+          box.innerHTML = '';
+          inp.value = '';
+          render(await myland.setSettings({ city: r }));
+          if (onPick) onPick(r);
+        });
+        box.appendChild(d);
       });
-      box.appendChild(d);
-    });
-  }, 350);
-});
+    }, 350);
+  });
+}
+citySearch($('#city'), $('#results'));
 
 // ───────── Сповіщення ─────────
 let notif = null;
@@ -462,6 +467,7 @@ function renderLibs(info) {
     { n: 'GramJS', v: info.gramjs, d: T('Пряме підключення до Telegram (MTProto), пакет npm «telegram»'), l: 'MIT', u: 'https://gram.js.org/' },
     { n: 'electron-updater', v: info.updaterLib, d: T('Оновлення через GitHub Releases'), l: 'MIT', u: 'https://github.com/electron-userland/electron-builder' },
     { n: 'electron-builder', v: null, d: T('Збірка інсталятора Windows (NSIS)'), l: 'MIT', u: 'https://github.com/electron-userland/electron-builder' },
+    { n: 'OCHA COD-AB', v: null, d: T('Межі на карті тривог, спрощено · Картографія через OCHA'), l: 'CC BY-IGO', u: 'https://data.humdata.org/dataset/cod-ab-ukr' },
     { n: 'Open-Meteo', v: null, d: T('Погода й пошук міст · Weather data by Open-Meteo.com'), l: 'CC BY 4.0', u: 'https://open-meteo.com/' },
     { n: 'Windows Runtime', v: null, d: T('Керування медіа (SMTC) і читання сповіщень (UserNotificationListener) через PowerShell'), l: 'Windows', u: null },
     { n: 'Segoe UI · Segoe UI Emoji', v: null, d: T('Системні шрифти й емодзі Windows'), l: 'Windows', u: null }
@@ -512,6 +518,7 @@ myland.getSettings().then(p => renderTuning(p.settings.tuning));
 myland.on('settings:changed', p => renderTuning(p.settings.tuning));
 
 $('#openLog').addEventListener('click', () => myland.openLog());
+$('#showLog').addEventListener('click', () => myland.showLog());
 $('#openData').addEventListener('click', () => myland.openData());
 $('#resetAll').addEventListener('click', async e => {
   const b = e.currentTarget;
@@ -691,6 +698,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') $('#startMod
 
 // перехід до розділу за запитом острівця («Змінити» на вкладці програм)
 function gotoSection(sec) {
+  if (sec === 'welcome') { openWelcome(1); return; }
   if (sec === 'whatsnew') {                  // зі сповіщення про оновлення в острівці
     gotoSection('about');
     setTimeout(() => openNotes('update'), 250);
@@ -700,6 +708,89 @@ function gotoSection(sec) {
   if (it) it.click();
 }
 myland.on('settings:goto', gotoSection);
+
+// ───────── Пошук у налаштуваннях ─────────
+(() => {
+  const inp = $('#navSearch'), box = $('#navResults'), side = $('.side'), content = $('#content');
+  const norm = x => x.toLowerCase().replace(/[’ʼ`]/g, "'").replace(/\s+/g, ' ').trim();
+  let found = [], at = 0;
+
+  // індекс збираємо щоразу наново: рядки ховаються, з'являються й міняють текст
+  function index() {
+    const out = [];
+    content.querySelectorAll('section').forEach(sec => {
+      const title = sec.dataset.title || (document.querySelector(`.nav-item[data-sec="${sec.id.slice(4)}"] span`) || {}).textContent || '';
+      out.push({ el: sec, label: title, group: '', more: (sec.querySelector('.sec-head p') || {}).textContent || '' });
+      let h = '';
+      sec.querySelectorAll('h2, .row').forEach(el => {
+        if (el.closest('.hidden')) return;
+        if (el.tagName === 'H2') { h = el.textContent.trim(); out.push({ el, label: h, group: title, more: '' }); return; }
+        const first = el.firstElementChild;
+        if (!first) return;
+        const hint = first.querySelector('.hint');
+        const label = [...first.childNodes].filter(n => n !== hint).map(n => n.textContent).join(' ').replace(/\s+/g, ' ').trim();
+        if (label) out.push({ el, label, group: h && h !== title ? `${title} › ${h}` : title, more: hint ? hint.textContent : '' });
+      });
+    });
+    return out;
+  }
+  function search(q) {
+    const words = norm(q).split(' ');
+    return index().map(x => {
+      const l = norm(x.label), all = `${l} ${norm(x.group)} ${norm(x.more)}`;
+      if (!words.every(w => all.includes(w))) return null;
+      return { ...x, score: l.startsWith(words[0]) ? 0 : words.every(w => l.includes(w)) ? 1 : 2 };
+    }).filter(Boolean).sort((a, b) => a.score - b.score).slice(0, 30);
+  }
+  function draw() {
+    const q = inp.value.trim();
+    side.classList.toggle('searching', !!q);
+    box.innerHTML = '';
+    found = q ? search(q) : [];
+    at = 0;
+    if (q && !found.length) {
+      const d = document.createElement('div');
+      d.className = 'nav-none'; d.textContent = T('Нічого не знайдено');
+      box.appendChild(d);
+    }
+    found.forEach((x, i) => {
+      const b = document.createElement('button');
+      b.className = 'nav-res' + (i === 0 ? ' on' : '');
+      b.textContent = x.label;
+      if (x.group) { const sm = document.createElement('small'); sm.textContent = x.group; b.appendChild(sm); }
+      b.addEventListener('click', () => go(x));
+      box.appendChild(b);
+    });
+  }
+  function go(x) {
+    for (let d = x.el.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
+    let el = x.el;                                 // параметр сховано — ведемо до перемикача, що його відкриває
+    while (el.classList.contains('off-row') && el.previousElementSibling) el = el.previousElementSibling;
+    const isSection = el.tagName === 'SECTION';
+    const y = el.getBoundingClientRect().top - content.getBoundingClientRect().top + content.scrollTop;
+    content.scrollTo({ top: y - (isSection ? 8 : content.clientHeight / 3), behavior: 'smooth' });
+    if (isSection) return;
+    el.classList.remove('found');
+    void el.offsetWidth;                           // перезапуск анімації
+    el.classList.add('found');
+    setTimeout(() => el.classList.remove('found'), 2100);
+  }
+  function clear() { inp.value = ''; draw(); }
+  inp.addEventListener('input', draw);
+  inp.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { clear(); inp.blur(); }
+    else if (e.key === 'Enter' && found[at]) go(found[at]);
+    else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && found.length) {
+      e.preventDefault();
+      at = (at + (e.key === 'ArrowDown' ? 1 : -1) + found.length) % found.length;
+      [...box.children].forEach((b, i) => b.classList.toggle('on', i === at));
+      box.children[at].scrollIntoView({ block: 'nearest' });
+    }
+  });
+  document.addEventListener('keydown', e => {
+    if (e.ctrlKey && e.code === 'KeyF' && !document.querySelector('.modal:not(.hidden)')) { e.preventDefault(); inp.focus(); inp.select(); }
+  });
+})();
 (() => {
   const sec = new URLSearchParams(location.search).get('section');
   if (sec) setTimeout(() => gotoSection(sec), 350);
@@ -1062,22 +1153,25 @@ document.querySelectorAll('#eqStyle button').forEach(b =>
 let fxInfo = { all: [] }, shotDefault = '';
 const W = k => (state && state.settings[k]) || {};
 const saveW = (k, patch) => myland.setSettings({ [k]: { ...W(k), ...patch } }).then(render);
+// параметри вимкненого віджета не показуємо
+const dependent = (on, ...ids) => ids.forEach(id => $(id).closest('.row').classList.toggle('off-row', !on));
 function renderWidgetSettings() {
   if (!state) return;
   const L = W('lyrics'), S = W('shots'), P = W('privacy'), B = W('bluetooth'), O = W('osd'), F = W('fx');
-  $('#wLyr').checked = !!L.enabled; $('#wLyrCompact').checked = !!L.compact; $('#wLyrCompact').disabled = !L.enabled;
+  $('#wLyr').checked = !!L.enabled; $('#wLyrCompact').checked = !!L.compact; dependent(L.enabled, '#wLyrCompact');
   $('#wShots').checked = !!S.enabled;
   $('#wShotFolder').textContent = S.folder || shotDefault || T('Зображення\\Screenshots');
+  dependent(S.enabled, '#wShotFolder');
   $('#wShotReset').classList.toggle('hidden', !S.folder);
-  $('#wPriv').checked = !!P.enabled; $('#wPrivToast').checked = !!P.toast; $('#wPrivToast').disabled = !P.enabled;
-  $('#wBt').checked = !!B.enabled; $('#wBtToast').checked = !!B.toast;
+  $('#wPriv').checked = !!P.enabled; $('#wPrivToast').checked = !!P.toast; dependent(P.enabled, '#wPrivToast');
+  $('#wBt').checked = !!B.enabled; $('#wBtToast').checked = !!B.toast; dependent(B.enabled, '#wBtToast', '#wBtLow');
   if (document.activeElement !== $('#wBtLow')) $('#wBtLow').value = B.lowAt || 15;
   $('#wBtLowVal').textContent = (B.lowAt || 15) + '%';
   $('#wOsdVol').checked = !!O.volume; $('#wOsdBr').checked = !!O.brightness; $('#wOsdHide').checked = !!O.hideNative;
-  $('#wOsdHide').disabled = !O.volume;
-  $('#wFx').checked = !!F.enabled;
+  dependent(O.volume, '#wOsdHide');
+  $('#wFx').checked = !!F.enabled; dependent(F.enabled, '#wFxBase', '#wFxCompact', '#wFxSearch');
   const C = W('clipboard');
-  $('#wClip').checked = !!C.enabled; $('#wClipPersist').checked = !!C.persist; $('#wClipPersist').disabled = !C.enabled;
+  $('#wClip').checked = !!C.enabled; $('#wClipPersist').checked = !!C.persist; dependent(C.enabled, '#wClipPersist');
   renderFxSettings();
   renderAlertSettings();
 }
@@ -1147,63 +1241,156 @@ myland.fxGet().then(p => { fxInfo = p || fxInfo; renderFxSettings(); });
 myland.shotDefaultFolder().then(p => { shotDefault = p || ''; renderWidgetSettings(); });
 
 // ───────── Повітряна тривога ─────────
-let alInfo = null, alEditing = false;
+let alInfo = null;
+// райони області в список; false — вибирати нема з чого (Київ, Севастополь)
+function fillRaions(sel, region, value = '') {
+  const list = (alInfo.regions.find(r => r.id === region) || { raions: [] }).raions;
+  sel.replaceChildren(new Option(T('Уся область'), ''), ...list.map(r => new Option(r.name, r.id)));
+  sel.value = value;
+  sel.classList.toggle('hidden', !list.length);
+  return list.length > 0;
+}
+function renderExtra(A) {
+  const extra = A.extra || [], s = alInfo.state || {};
+  $('#alExtra').replaceChildren(...extra.map((e, i) => {
+    const row = document.createElement('div'); row.className = 'row';
+    const name = document.createElement('div'), hint = document.createElement('div');
+    const w = (s.watch || []).find(x => !x.main && x.region === e.region && x.raion === e.raion);
+    const reg = alInfo.regions.find(r => r.id === e.region) || { name: '', raions: [] };
+    const raion = reg.raions.find(r => r.id === e.raion);
+    name.textContent = raion ? raion.name : reg.name;
+    hint.className = 'hint';
+    hint.textContent = [raion ? reg.name : '', w && s.enabled && s.map ? (w.active ? (w.yellow ? T('Жовтий рівень') : w.partial ? T('Тривога частково') : T('Тривога')) : T('Тривоги немає')) : ''].filter(Boolean).join(' · ');
+    name.appendChild(hint);
+    const ctl = document.createElement('div'); ctl.className = 'al-ctl';
+    const lbl = document.createElement('span'); lbl.textContent = T('Звук');
+    const sw = document.createElement('label'); sw.className = 'switch';
+    const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = !!e.sound; cb.setAttribute('aria-label', T('Звук'));
+    cb.addEventListener('change', () => saveAl({ extra: extra.map((x, j) => (j === i ? { ...x, sound: cb.checked } : x)) }));
+    sw.append(cb, document.createElement('span'));
+    const del = document.createElement('button'); del.className = 'ghost'; del.textContent = T('Прибрати');
+    del.addEventListener('click', () => saveAl({ extra: extra.filter((x, j) => j !== i) }));
+    ctl.append(lbl, sw, del);
+    row.append(name, ctl);
+    return row;
+  }));
+  $('#alAddRow').classList.toggle('hidden', extra.length >= 5);
+  $('#alAdd').disabled = !A.region || !$('#alAddRegion').value;
+  $('#alAdd').title = A.region ? '' : T('Спершу виберіть свою область');
+}
 function renderAlertSettings() {
   if (!state || !alInfo) return;
   const A = W('alert');
-  const sel = $('#alRegion');
+  const sel = $('#alRegion'), addSel = $('#alAddRegion');
   if (!sel.options.length) {
-    const none = document.createElement('option'); none.value = ''; none.textContent = T('Виберіть область'); sel.appendChild(none);
-    for (const r of alInfo.regions) { const o = document.createElement('option'); o.value = r.id; o.textContent = r.name; sel.appendChild(o); }
+    for (const x of [sel, addSel]) {
+      x.add(new Option(T('Виберіть область'), ''));
+      alInfo.regions.forEach(r => x.add(new Option(r.name, r.id)));
+    }
+    fillRaions($('#alAddRaion'), '');
   }
   if (document.activeElement !== sel) sel.value = A.region || '';
+  if (document.activeElement !== $('#alRaion')) $('#alRaionRow').classList.toggle('hidden', !fillRaions($('#alRaion'), A.region, A.raion));
+  $('#alYellow').value = A.yellow || 'soft';
+  renderExtra(A);
   $('#alEnabled').checked = !!A.enabled;
   $('#alPartial').checked = A.partial !== false;
   $('#alGlow').checked = A.glow !== false;
   $('#alSound').checked = !!A.sound;
-  const showForm = !alInfo.hasToken || alEditing;
-  $('#alTokenBlock').classList.toggle('hidden', !showForm);
-  $('#alTokenSet').classList.toggle('hidden', showForm);
+  $('#sec-alert').classList.toggle('unavailable', !alInfo.available);
+  $('#alUnavail').classList.toggle('hidden', !!alInfo.available);
+  $('#alSoon').classList.toggle('hidden', !!alInfo.available);
 
   const st = alInfo.status || {}, s = alInfo.state || {};
   let text, cls = '';
   if (st.code === 'unavailable') text = T('Тимчасово недоступно');
-  else if (!alInfo.hasToken) text = T('Не підключено — потрібен токен');
-  else if (!A.enabled) text = T('Токен збережено. Увімкніть стеження нижче.');
+  else if (!A.enabled) text = T('Вимкнено');
   else if (!A.region) text = T('Виберіть область');
   else if (st.code === 'error') { text = st.error; cls = 'err'; }
   else if (st.code === 'ok') {
-    text = s.active ? (s.partial ? T('Зараз: тривога частково — {r}', { r: s.regionName }) : T('Зараз: тривога — {r}', { r: s.regionName }))
+    text = s.active ? s.yellow ? T('Зараз: жовтий рівень — {r}', { r: s.regionName }) : (s.partial ? T('Зараз: тривога частково — {r}', { r: s.regionName }) : T('Зараз: тривога — {r}', { r: s.regionName }))
       : T('Зараз тривоги немає — {r}', { r: s.regionName });
     cls = s.active ? 'busy' : 'online';
   } else { text = T('Перевірка…'); cls = 'busy'; }
-  if (!alInfo.encryption && alInfo.hasToken) text += ' · ' + T('шифрування недоступне: токен діє до перезапуску');
   $('#alStatus').textContent = text;
   $('#alDot').className = 'sdot ' + cls;
 }
 const saveAl = patch => saveW('alert', patch);
 $('#alEnabled').addEventListener('change', e => saveAl({ enabled: e.target.checked }));
-$('#alRegion').addEventListener('change', e => saveAl({ region: e.target.value, enabled: e.target.value ? true : W('alert').enabled }));
+$('#alRegion').addEventListener('change', e => {
+  e.target.blur();                                   // інакше список районів не оновиться, поки фокус тут
+  saveAl({ region: e.target.value, raion: '', enabled: e.target.value ? true : W('alert').enabled });
+});
+$('#alRaion').addEventListener('change', e => saveAl({ raion: e.target.value }));
+$('#alYellow').addEventListener('change', e => saveAl({ yellow: e.target.value }));
+$('#alAddRegion').addEventListener('change', e => { fillRaions($('#alAddRaion'), e.target.value); renderExtra(W('alert')); });
+$('#alAdd').addEventListener('click', () => {
+  const extra = [...(W('alert').extra || []), { region: $('#alAddRegion').value, raion: $('#alAddRaion').value, sound: false }];
+  $('#alAddRegion').value = ''; fillRaions($('#alAddRaion'), '');
+  saveAl({ extra });
+});
 $('#alPartial').addEventListener('change', e => saveAl({ partial: e.target.checked }));
 $('#alGlow').addEventListener('change', e => saveAl({ glow: e.target.checked }));
 $('#alSound').addEventListener('change', e => saveAl({ sound: e.target.checked }));
-$('#alRequest').addEventListener('click', e => { e.preventDefault(); myland.openUrl('https://alerts.in.ua/api-request'); });
-$('#alSave').addEventListener('click', async () => {
-  const b = $('#alSave'), err = $('#alErr');
-  err.classList.add('hidden');
-  b.disabled = true; b.textContent = T('Перевірка…');
-  const r = await myland.alertSetToken($('#alToken').value);
-  b.disabled = false; b.textContent = T('Перевірити й зберегти');
-  if (!r || !r.ok) { err.textContent = (r && r.error) || T('Не вдалося'); err.classList.remove('hidden'); return; }
-  $('#alToken').value = '';
-  alEditing = false;
-  alInfo = await myland.alertInfo();
-  if (!W('alert').enabled && W('alert').region) saveAl({ enabled: true }); else renderAlertSettings();
-});
-$('#alChange').addEventListener('click', () => { alEditing = true; renderAlertSettings(); $('#alToken').focus(); });
-$('#alForget').addEventListener('click', async () => { alEditing = false; alInfo = await myland.alertClearToken(); renderAlertSettings(); });
 myland.on('alert:info', p => { alInfo = p || alInfo; renderAlertSettings(); });
 myland.alertInfo().then(p => { alInfo = p; renderAlertSettings(); });
 
 // ───────── Погода: увімкнути / вимкнути ─────────
 $('#weatherOn').addEventListener('change', async e => render(await myland.setSettings({ weatherEnabled: e.target.checked })));
+
+// ───────── Майстер першого запуску ─────────
+let welStep = 1;
+const welSteps = () => (alInfo && alInfo.available === false ? 2 : 3);     // без сервера тривог третій крок зайвий
+// область за вибраним містом: Open-Meteo віддає її українською
+function regionOfCity(c) {
+  const a = String((c && c.admin) || '').toLowerCase();       // «Львівська Область», «Місто Київ», «Республіка Крим»
+  if (!alInfo || !a || c.country !== 'Україна') return '';
+  const hit = alInfo.regions.find(r => {
+    const n = r.uk.toLowerCase();
+    if (a.startsWith('місто ')) return n === 'м. ' + a.slice(6);
+    return a.includes('крим') ? n.includes('крим') : n.split(' ')[0] === a.split(' ')[0];
+  });
+  return hit ? hit.id : '';
+}
+function openWelcome(step) {
+  welStep = Math.min(step, welSteps());
+  sessionStorage.setItem('welcome', welStep);      // зміна мови перезавантажує вікно — повертаємось на той самий крок
+  $('#welModal').classList.remove('hidden');
+  $$q('.wel-step').forEach(d => d.classList.toggle('hidden', Number(d.dataset.step) !== welStep));
+  $$q('#welDots i').forEach((d, i) => { d.classList.toggle('on', i < welStep); d.classList.toggle('hidden', i >= welSteps()); });
+  $('#welBack').classList.toggle('hidden', welStep === 1);
+  $('#welNext').textContent = welStep === welSteps() ? T('Готово') : T('Далі');
+  $$q('#welLangs button').forEach(b => b.classList.toggle('sel', b.dataset.id === I18N.getLang()));
+  if (state) $('#welCityNow').textContent = T('Зараз: {c}', { c: state.settings.city.name });
+  const sel = $('#welRegion');
+  if (alInfo && !sel.options.length) {
+    sel.add(new Option(T('Не стежити'), ''));
+    alInfo.regions.forEach(r => sel.add(new Option(r.name, r.id)));
+  }
+}
+async function closeWelcome() {
+  sessionStorage.removeItem('welcome');
+  $('#welModal').classList.add('hidden');
+  render(await myland.setSettings({ onboarded: true }));
+}
+I18N.LANGS.forEach(l => {
+  const b = document.createElement('button');
+  b.dataset.id = l.id; b.textContent = l.name;
+  b.addEventListener('click', () => { if (l.id !== I18N.getLang()) myland.setSettings({ uiLang: l.id }); });
+  $('#welLangs').appendChild(b);
+});
+citySearch($('#welCity'), $('#welResults'), c => {
+  $('#welCityNow').textContent = T('Зараз: {c}', { c: c.name });
+  $('#welRegion').value = regionOfCity(c);
+});
+$('#welSkip').addEventListener('click', closeWelcome);
+$('#welBack').addEventListener('click', () => openWelcome(welStep - 1));
+$('#welNext').addEventListener('click', async () => {
+  if (welStep < welSteps()) { openWelcome(welStep + 1); return; }
+  const region = welSteps() === 3 ? $('#welRegion').value : '';
+  if (region) await saveAl({ region, raion: '', enabled: true });
+  closeWelcome();
+});
+if (sessionStorage.getItem('welcome')) {
+  Promise.all([myland.getSettings(), myland.alertInfo()]).then(() => setTimeout(() => openWelcome(Number(sessionStorage.getItem('welcome')) || 1)));
+}

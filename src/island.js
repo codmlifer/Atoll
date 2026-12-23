@@ -28,7 +28,7 @@ function measureCompact() {
 function currentSize(mode) {
   if (mode === 'call') return { w: 440, h: 84 };
   if (mode === 'expanded') {
-    if (['notifs', 'cal', 'lyrics', 'widgets', 'clip'].includes(tab)) return { w: 500, h: 400 };
+    if (['notifs', 'cal', 'lyrics', 'widgets', 'clip', 'map'].includes(tab)) return { w: 500, h: 400 };
     if (tab === 'apps') return { w: 500, h: appsHeight() };
     return { w: 500, h: 190 };
   }
@@ -40,8 +40,13 @@ function currentSize(mode) {
   return { w: compactW, h: 38 };
 }
 
+function isRinging() {
+  return !!(typeof call !== 'undefined' && call && call.status === 'ringing' && call.direction === 'in');
+}
+
 function setMode() {
-  const ringing = typeof call !== 'undefined' && call && call.status === 'ringing' && call.direction === 'in';
+  if (flushAlarm()) return;       // відкладена тривога: showToast сам викличе setMode
+  const ringing = isRinging();
   const mode = ringing ? 'call' : hovered ? 'expanded' : (toast ? 'toast' : 'compact');
   island.classList.remove('compact', 'toast', 'expanded', 'call');
   island.classList.add(mode);
@@ -53,6 +58,7 @@ function setMode() {
   island.classList.toggle('tab-lyrics', tab === 'lyrics');
   island.classList.toggle('tab-widgets', tab === 'widgets');
   island.classList.toggle('tab-clip', tab === 'clip');
+  island.classList.toggle('tab-map', tab === 'map');
   if (tab === 'apps') island.style.setProperty('--apps-h', appsHeight() + 'px');
   island.dataset.toast = toast || '';
   myland.setRect(currentSize(mode));   // головний процес перевіряє курсор у межах цього прямокутника
@@ -94,6 +100,7 @@ function setTab(which) {
   if (which === 'lyrics') { lyrIdx = -2; renderLyrics(); updateLyricLine(true); }
   if (which === 'widgets') renderWidgets();
   if (which === 'clip') renderClip();
+  if (which === 'map') { mapSel = ''; renderMap(); }
   if (which === 'notifs') {
     renderNotifList();
     renderDlSection();
@@ -991,6 +998,11 @@ setInterval(tickCall, 1000);
 
 myland.on('call:state', c => {
   call = c && c.status !== 'ended' ? c : null;
+  if (isRinging() && toast === 'alarm') {      // дзвінок закрив собою тривогу — повернемо її після нього
+    clearTimeout(toastTimer);
+    toast = null;
+    if (alarmShown) alarmPending.unshift(alarmShown);
+  }
   renderCall();
   setMode();
 });
@@ -1909,47 +1921,50 @@ function alarmDur(ms) {
   const m = Math.max(0, Math.floor(ms / 60000));
   if (m < 1) return t('щойно');
   if (m < 60) return t('{n} хв', { n: m });
+  if (m >= 48 * 60) return t('{n} дн', { n: Math.floor(m / 1440) });
   return t('{h} год {m} хв', { h: Math.floor(m / 60), m: m % 60 });
 }
+const alarmWhat = w => (w.yellow ? t('Жовтий рівень') : w.partial ? t('Тривога частково') : t('Тривога'));
+const shortPlace = n => n.replace(/ (область|район|region|oblast|district)$/i, '');
+const alarmWatch = key => (alarm.watch || []).find(w => w.key === key);
 function renderAlarm() {
-  const on = !!(alarm.enabled && alarm.active);
-  island.classList.toggle('alarm', on && alarm.glow !== false);
-  island.classList.toggle('alarm-partial', on && !!alarm.partial);
+  const active = alarm.enabled ? (alarm.watch || []).filter(w => w.active) : [];     // своє місце — перше
+  const w = active[0], own = !!(w && w.main);
+  // світіння — лише для свого місця й цілого району: в окремих громадах тривога буває місяцями
+  island.classList.toggle('alarm', own && w.wide && alarm.glow !== false);
+  island.classList.toggle('alarm-partial', own && w.partial);
+  island.classList.toggle('alarm-yellow', own && w.yellow);
   const chip = $('.c-alarm'), line = $('#eAlarm');
-  chip.classList.toggle('hidden', !on);
-  chip.classList.toggle('partial', on && !!alarm.partial);
-  line.classList.toggle('hidden', !on);
-  if (on) {
-    const d = alarmDur(Date.now() - (alarm.startedAt || Date.now()));
-    const what = alarm.partial ? t('Тривога частково') : t('Тривога');
-    const title = `${what}: ${alarm.regionName}` +
-      (alarm.partial && alarm.places.length ? ` — ${alarm.places.join(', ')}` : '') +
-      (alarm.stale ? ' · ' + t('немає зв\'язку з сервісом') : '');
-    $('.c-alarm-t').textContent = d;
-    chip.title = title;
-    line.querySelector('span').textContent = `${what} · ${d}`;
-    line.title = title;
+  for (const el of [chip, line]) { el.classList.toggle('hidden', !w); el.classList.toggle('yellow', !!(w && w.yellow)); }
+  chip.classList.toggle('partial', !!w && (w.partial || !own));
+  if (w) {
+    const d = alarmDur(Date.now() - (w.startedAt || Date.now())), more = active.length > 1 ? ` +${active.length - 1}` : '';
+    const title = active.map(x => `${alarmWhat(x)}: ${x.name}` + (x.partial && x.places.length ? ` — ${x.places.join(', ')}` : '')).join('\n') +
+      (alarm.stale ? '\n' + t('немає зв\'язку з сервісом') : '');
+    $('.c-alarm-t').textContent = (own ? '' : shortPlace(w.name) + ' · ') + d + more;
+    line.querySelector('span').textContent = `${own ? alarmWhat(w) : shortPlace(w.name)} · ${d}${more}`;
+    chip.title = line.title = title;
   }
   refreshCompact();
 }
-setInterval(() => { if (alarm.active) renderAlarm(); }, 20000);
-myland.on('alert:state', p => { alarm = { places: [], ...(p || {}) }; renderAlarm(); });
+setInterval(() => { if ((alarm.watch || []).some(w => w.active)) renderAlarm(); if (tab === 'map') renderMap(); }, 20000);
+myland.on('alert:state', p => { alarm = { places: [], ...(p || {}) }; renderAlarm(); if (tab === 'map') renderMap(); });
 
-// короткий сигнал: тривога — два тони, що чергуються; відбій — висхідний акорд
+// короткий сигнал: тривога — два тони, що чергуються; жовтий рівень — два м'які; відбій — висхідний акорд
 let audioCtx = null;
-function alarmSound(start) {
+function alarmSound(kind) {
   try {
     audioCtx = audioCtx || new AudioContext();
     if (audioCtx.state === 'suspended') audioCtx.resume();
     const now = audioCtx.currentTime + 0.05;
-    const notes = start ? [880, 660, 880, 660, 880, 660] : [523, 659, 784];
-    const len = start ? 0.3 : 0.24;
+    const notes = { red: [880, 660, 880, 660, 880, 660], yellow: [587, 494], end: [523, 659, 784] }[kind];
+    const len = { red: 0.3, yellow: 0.4, end: 0.24 }[kind], vol = kind === 'yellow' ? 0.12 : 0.2;
     notes.forEach((f, i) => {
       const o = audioCtx.createOscillator(), g = audioCtx.createGain();
       o.type = 'sine'; o.frequency.value = f;
       const t0 = now + i * len;
       g.gain.setValueAtTime(0.0001, t0);
-      g.gain.exponentialRampToValueAtTime(0.2, t0 + 0.02);
+      g.gain.exponentialRampToValueAtTime(vol, t0 + 0.02);
       g.gain.exponentialRampToValueAtTime(0.0001, t0 + len - 0.02);
       o.connect(g).connect(audioCtx.destination);
       o.start(t0); o.stop(t0 + len);
@@ -1957,20 +1972,160 @@ function alarmSound(start) {
   } catch {}
 }
 
-myland.on('alert:event', ev => {
-  const start = ev.type === 'start';
+// Сповіщення про тривогу не губиться: якщо острівець розгорнутий, дзвонить телефон чи показано тривогу
+// для іншого місця, воно чекає в черзі (не більше одного на місце). var — setMode бачить змінні ще до цього блоку.
+var alarmPending = [], alarmShown = null;
+function flushAlarm() {
+  if (!alarmPending || !alarmPending.length || hovered || isRinging() || toast === 'alarm') return false;
+  alarmPending.sort((a, b) => (b.main ? 1 : 0) - (a.main ? 1 : 0));
+  while (alarmPending.length) {
+    const ev = alarmPending.shift(), w = alarmWatch(ev.key);
+    // поки чекали, усе могло змінитися: інша область, тривога скінчилася, відбій давно неактуальний
+    if (!w || (ev.type === 'start' ? !w.active : w.wide || Date.now() - ev.at > 15 * 60000)) continue;
+    showAlarmToast(ev);
+    return true;
+  }
+  return false;
+}
+function showAlarmToast(ev) {
+  alarmShown = ev;
+  const start = ev.type === 'start', r = ev.regionName, places = (ev.places || []).join(', ');
   $('#tAlarm').classList.toggle('end', !start);
-  $('.ta-title').textContent = start
-    ? (ev.partial ? t('Тривога частково: {r}', { r: ev.regionName }) : t('Повітряна тривога: {r}', { r: ev.regionName }))
-    : t('Відбій тривоги: {r}', { r: ev.regionName });
+  $('#tAlarm').classList.toggle('yellow', start && !!ev.yellow);
+  $('.ta-title').textContent = !start ? t('Відбій тривоги: {r}', { r })
+    : ev.yellow ? t('Жовтий рівень: {r}', { r })
+    : ev.partial ? t('Тривога частково: {r}', { r }) : t('Повітряна тривога: {r}', { r });
   $('.ta-sub').textContent = start
-    ? (ev.partial && ev.places && ev.places.length ? ev.places.join(', ') : t('Пройдіть в укриття'))
-    : t('Тривала {d}', { d: alarmDur(ev.durationMs || 0) });
-  if (ev.sound) alarmSound(start);
-  if (hovered || (typeof call !== 'undefined' && call)) return;
+    ? (places || (ev.yellow ? t('Попередня загроза, стежте за оголошеннями') : t('Пройдіть в укриття')))
+      + (Date.now() - ev.at > 60000 ? ' · ' + alarmDur(Date.now() - ev.at) : '')
+    : (places ? t('Ще триває: {p}', { p: places }) : t('Тривала {d}', { d: alarmDur(ev.durationMs || 0) }));
+  $('.ta-sub').title = $('.ta-sub').textContent;
   showToast('alarm', start ? 15000 : 8000);
+}
+myland.on('alert:event', e => {
+  const ev = { ...e, at: Date.now() };
+  if (ev.sound) alarmSound(ev.type !== 'start' ? 'end' : ev.yellow ? 'yellow' : 'red');
+  alarmPending = alarmPending.filter(x => x.key !== ev.key);
+  const other = toast === 'alarm' && alarmShown && alarmShown.key !== ev.key;      // на екрані тривога іншого місця
+  if (hovered || isRinging() || (other && !(ev.main && !alarmShown.main))) { alarmPending.push(ev); return; }
+  if (other) alarmPending.unshift(alarmShown);                                     // своя важливіша, та інша повернеться
+  showAlarmToast(ev);
 });
 $('#taClose').addEventListener('click', e => { e.stopPropagation(); closeSticky(); });
+
+// ───────── Карта тривог ─────────
+const UA_MAP = window.ATOLL_UA_MAP;
+const mapPaths = {};
+let mapNames = {}, mapSel = '';
+myland.alertInfo().then(i => {
+  mapNames = Object.fromEntries(((i && i.regions) || []).map(r => [r.id, r.name]));
+  if (tab === 'map') renderMap();
+});
+function buildMap() {
+  const el = (n, cls) => { const e = document.createElementNS('http://www.w3.org/2000/svg', n); if (cls) e.setAttribute('class', cls); return e; };
+  const svg = el('svg');
+  svg.setAttribute('viewBox', `0 0 ${UA_MAP.w} ${UA_MAP.h}`);
+  const add = (cls, d) => { const p = el('path', cls); if (d) p.setAttribute('d', d); p.setAttribute('fill-rule', 'evenodd'); svg.appendChild(p); return p; };
+  for (const [uid, d] of UA_MAP.regions) {           // основа: колір спокою, наведення й кліки
+    mapPaths[uid] = add('map-r', d);
+    mapPaths[uid].addEventListener('click', e => { e.stopPropagation(); mapSel = uid; renderMap(); });
+  }
+  mapPaths.areas = svg.appendChild(el('g', 'map-areas'));                // території під тривогою
+  add('map-raions', Object.values(UA_MAP.raions).join(''));
+  add('map-oblasts', UA_MAP.regions.map(r => r[1]).join(''));
+  // контури поверх усіх областей, інакше їх перекривають сусіди
+  for (const k of ['extra', 'mine', 'sel']) svg.appendChild(mapPaths[k] = el('path', 'map-line ' + k));
+  $('#mapBox').appendChild(svg);
+}
+// відтінок за тривалістю: що давніша тривога, то темніший
+function areaClass(since, yellow) {
+  if (yellow) return 'map-a yellow';
+  const h = Math.floor((Date.now() - since) / 3600000);
+  return 'map-a h' + (h >= 8 ? 8 : Math.max(0, Math.min(4, h)));
+}
+// контури району чи громади за назвою з alerts.in.ua
+function areaShape(uid, it) {
+  const norm = x => x.replace(/ (район|територіальна громада)$/, '').replace(/[’ʼ`]/g, "'");
+  const k = `${uid}|${norm(it.name)}`;
+  if (it.type === 'raion') return UA_MAP.raions[k];
+  if (it.type !== 'hromada') return '';
+  return UA_MAP.hromadas[k] || UA_MAP.hromadas[`${k}|${norm(it.raion)}`]
+    || Object.keys(UA_MAP.hromadas).filter(x => x.startsWith(k + '|')).map(x => UA_MAP.hromadas[x]).join('');   // район невідомий
+}
+// контур місця, за яким стежимо: району або всієї області
+function placeShape(p) {
+  return (p.raion && UA_MAP.raions[`${p.region}|${p.raion}`]) || (UA_MAP.regions.find(r => r[0] === p.region) || [])[1] || '';
+}
+function drawAreas(uid, d, a) {
+  const put = (shape, cls) => {
+    const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    p.setAttribute('d', shape); p.setAttribute('class', cls); p.setAttribute('fill-rule', 'evenodd');
+    mapPaths.areas.appendChild(p);
+  };
+  // від більшого до меншого: громада поверх свого району
+  let drawn = 0;
+  for (const type of ['oblast', 'raion', 'hromada']) {
+    for (const it of a.items.filter(x => x.type === type)) {
+      const shape = type === 'oblast' ? d : areaShape(uid, it);
+      if (shape) { put(shape, areaClass(it.since, it.yellow)); drawn++; }
+    }
+  }
+  if (!drawn) put(d, areaClass(a.since, a.yellow) + ' guess');   // назву не впізнали — краще позначити всю область, ніж промовчати
+}
+function renderMap() {
+  if (!mapPaths.mine) buildMap();
+  const st = alarm.map || {}, mine = alarm.region || '';
+  mapPaths.areas.textContent = '';
+  for (const [uid, d] of UA_MAP.regions) {
+    if (st[uid]) drawAreas(uid, d, st[uid]);
+    if (uid === mine) mapPaths.mine.setAttribute('d', placeShape(alarm) || d);
+    if (uid === mapSel) mapPaths.sel.setAttribute('d', d);
+  }
+  mapPaths.extra.setAttribute('d', (alarm.watch || []).filter(w => !w.main).map(placeShape).join(''));
+  if (!mine) mapPaths.mine.removeAttribute('d');
+  if (!mapSel || (mapSel === mine && !alarm.raion)) mapPaths.sel.removeAttribute('d');
+  $('#mapBox').classList.toggle('old', !!(alarm.stale && alarm.map));
+
+  const uid = mapSel || mine;
+  const own = alarm.enabled && uid === mine;              // своя область; якщо вибрано район — показуємо його
+  const raion = own && alarm.raion && !mapSel;
+  const extra = alarm.enabled && (alarm.watch || []).find(w => !w.main && w.region === uid && !w.raion);
+  let state;
+  if (!alarm.available) state = t('Тимчасово недоступно');
+  else if (!uid) state = t('Карта оживе, коли ви ввімкнете стеження');
+  else if (!alarm.enabled) state = t('Стеження вимкнено');
+  else if (!alarm.map) state = alarm.stale ? t('немає зв\'язку з сервісом') : t('Перевірка…');
+  else {
+    const me = (alarm.watch || [])[0];
+    const a = raion ? me && me.active && { part: me.partial, yellow: me.yellow, since: me.startedAt } : st[uid];
+    state = !a ? t('Тривоги немає') : a.part ? (raion ? t('Тривога частково') : t('Тривога в частині області')) : t('Повітряна тривога');
+    if (a && a.yellow) state += ' · ' + t('жовтий рівень');
+    if (a) state += ' · ' + t('триває {d}', { d: alarmDur(Date.now() - a.since) });
+    if (own) state += ' · ' + (raion ? t('ваш район') : t('ваша область'));
+    if (alarm.stale) state += ' · ' + t('немає зв\'язку з сервісом');
+  }
+  $('#mapName').textContent = raion ? alarm.regionName : uid ? mapNames[uid] || '' : t('Виберіть свою область на карті');
+  $('#mapState').textContent = state;
+  $('#mapWatch').classList.toggle('hidden', !uid || own || !alarm.available);
+  $('#mapWatch').textContent = alarm.enabled && mine ? t('Зробити своєю') : t('Стежити');
+  const add = $('#mapAdd');
+  add.classList.toggle('hidden', !uid || own || !alarm.enabled || !alarm.available || (!extra && !alarm.canAdd));
+  add.textContent = extra ? t('Не стежити') : t('Додати');
+  add.title = extra ? '' : t('Стежити й за цією областю');
+}
+$('#mapBtn').addEventListener('click', e => { e.stopPropagation(); setTab('map'); });
+$('#eAlarm').addEventListener('click', e => { e.stopPropagation(); setTab('map'); });
+$('#mapBack').addEventListener('click', e => { e.stopPropagation(); setTab('home'); });
+$('#mapWatch').addEventListener('click', e => {
+  e.stopPropagation();
+  myland.setSettings({ alert: { region: mapSel || alarm.region, enabled: true, ...(mapSel && mapSel !== alarm.region ? { raion: '' } : {}) } });
+});
+$('#mapAdd').addEventListener('click', e => {
+  e.stopPropagation();
+  const list = alarm.watch.filter(w => !w.main).map(w => ({ region: w.region, raion: w.raion, sound: w.sound }));
+  const rest = list.filter(w => w.region !== mapSel || w.raion);
+  myland.setSettings({ alert: { extra: rest.length < list.length ? rest : [...list, { region: mapSel, raion: '', sound: false }] } });
+});
 
 // ───────── Історія буфера обміну ─────────
 let clip = { enabled: false, items: [] };
@@ -2012,7 +2167,6 @@ function renderClip() {
 myland.on('clip:state', p => {
   clip = { enabled: false, items: [], ...(p || {}) };
   $('#clipBtn').classList.toggle('hidden', !clip.enabled);
-  $('.e-side').classList.toggle('has-clip', !!clip.enabled);
   if (tab === 'clip') { if (!clip.enabled) setTab('home'); else renderClip(); }
 });
 $('#clipBtn').addEventListener('click', e => { e.stopPropagation(); setTab('clip'); });
